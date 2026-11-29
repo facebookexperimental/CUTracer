@@ -48,6 +48,7 @@
 #include "common.h"
 #include "cubin_identity.h"
 #include "cuda_callback_guard.h"
+#include "kernel_checksum.h"
 #include "launch_attributes.h"
 
 /* analysis functionality */
@@ -506,10 +507,11 @@ std::unordered_set<CUfunction> already_instrumented;
 /**
  * @brief Compute a kernel checksum for robust kernel identification.
  *
- * Uses FNV-1a algorithm to hash the kernel name AND all SASS instruction strings.
- * This provides robust identification across recompilations - same kernel name
- * with different SASS (due to different compilation options, optimizations, etc.)
- * will produce different checksums.
+ * Hashes the kernel name and the canonical SASS of every instruction (see
+ * kernel_checksum.h): absolute addresses the driver patches at module load
+ * are replaced by canonical ids, so two loads of the same cubin in different
+ * processes produce the same checksum, while genuinely different SASS does
+ * not.
  *
  * NOTE: This uses the ORIGINAL SASS from nvbit_get_instrs() before any
  * instrumentation is applied. The delay injection happens later and does
@@ -520,38 +522,13 @@ std::unordered_set<CUfunction> already_instrumented;
  * @return Hex string of the FNV-1a hash
  */
 static std::string compute_kernel_checksum(const std::string& kernel_name, const std::vector<Instr*>& instrs) {
-  // FNV-1a constants
-  const uint64_t FNV_OFFSET = 14695981039346656037ULL;
-  const uint64_t FNV_PRIME = 1099511628211ULL;
-
-  uint64_t hash = FNV_OFFSET;
-
-  // First, hash the kernel name
-  for (char c : kernel_name) {
-    hash ^= static_cast<uint64_t>(c);
-    hash *= FNV_PRIME;
-  }
-
-  // Then hash all SASS instructions
+  std::vector<cutracer::KernelChecksumInstruction> checksum_instrs;
+  checksum_instrs.reserve(instrs.size());
   for (const auto& instr : instrs) {
     const char* sass = instr->getSass();
-    if (sass) {
-      // Hash each character of the SASS string
-      for (const char* p = sass; *p; ++p) {
-        hash ^= static_cast<uint64_t>(*p);
-        hash *= FNV_PRIME;
-      }
-    }
-    // Also include offset for additional uniqueness
-    uint64_t offset = instr->getOffset();
-    hash ^= offset;
-    hash *= FNV_PRIME;
+    checksum_instrs.push_back(cutracer::KernelChecksumInstruction{sass == nullptr ? "" : sass, instr->getOffset()});
   }
-
-  // Convert to hex string
-  std::ostringstream oss;
-  oss << std::hex << std::nouppercase << hash;
-  return oss.str();
+  return cutracer::kernel_checksum(kernel_name, checksum_instrs);
 }
 
 /**
