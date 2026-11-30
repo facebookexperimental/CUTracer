@@ -5,8 +5,8 @@
 # NOTE: This file mirrors pyproject.toml [project.dependencies] and
 # [project.optional-dependencies]; pyproject.toml is the canonical source.
 # When updating any dependency in either file, update the other in the
-# same change. This file intentionally flattens core + clp + dev into one
-# install, unlike `pip install .`, which installs core dependencies only.
+# same change. This file intentionally flattens core + clp + dev + test into
+# one install, unlike `pip install .`, which installs core dependencies only.
 # The section headers below are parsed by tests/test_dependency_sync.py;
 # do not rename them without updating that test.
 #
@@ -30,3 +30,9 @@ ufmt==2.9.0
 usort==1.1.0
 ruff-api==0.2.0
 ruff>=0.4.0
+
+# Test dependencies (synced from pyproject.toml [project.optional-dependencies.test])
+hypothesis>=6.0.0
+numpy>=1.26.0
+parameterized>=0.9.0
+pytest>=8.0.0

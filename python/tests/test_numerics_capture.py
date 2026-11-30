@@ -635,7 +635,13 @@ class RoundTripTest(_CaptureTestCase):
         def same(x: torch.Tensor, y: torch.Tensor) -> bool:
             return torch.equal(x, y)
 
-        self.assertTrue(torch.jit.script(same)(self.a, self.a))
+        jit_script = getattr(torch.jit, "script", None)
+        if jit_script is None:
+            try:
+                from torch.jit._script import script as jit_script
+            except ImportError:
+                self.skipTest("this torch build has no TorchScript scripting entry")
+        self.assertTrue(jit_script(same)(self.a, self.a))
         wrapper = torch.equal
         capture.uninstall()
         from torch.jit import _builtins
@@ -670,6 +676,7 @@ class RoundTripTest(_CaptureTestCase):
         self.assertEqual(self.summary()["calls"], 1)
 
     def test_hypothesis_is_pinned_and_restored(self) -> None:
+        derandomize_before = hypothesis.settings().derandomize
         capture = self.load(
             CUTRACER_NUMERICS_MODE="record",
             CUTRACER_NUMERICS_GOLDEN=str(self.golden),
@@ -678,6 +685,18 @@ class RoundTripTest(_CaptureTestCase):
         self.assertTrue(hypothesis.settings().derandomize)
         self.assertIsNone(hypothesis.settings().deadline)
         capture.uninstall()
+        self.assertEqual(hypothesis.settings().derandomize, derandomize_before)
+
+    def test_interleaved_captures_restore_the_hypothesis_profile(self) -> None:
+        env = {
+            "CUTRACER_NUMERICS_MODE": "record",
+            "CUTRACER_NUMERICS_GOLDEN": str(self.golden),
+            "CUTRACER_NUMERICS_PIN_HYPOTHESIS": "1",
+        }
+        first = self.load(**env)
+        second = self.load(**env)
+        first.uninstall()
+        second.uninstall()
         self.assertFalse(hypothesis.settings().derandomize)
 
     def test_a_capture_error_does_not_reach_the_test(self) -> None:
@@ -775,7 +794,6 @@ class RoundTripTest(_CaptureTestCase):
                 numpy.testing.assert_allclose,
                 numpy.testing.assert_array_equal,
                 wrapped.kernel,
-                atexit._ncallbacks(),
             )
 
         before = snapshot()
@@ -786,7 +804,11 @@ class RoundTripTest(_CaptureTestCase):
         )
         self.assertIsNot(torch.testing.assert_close, before[0])
         self.assertIsNot(wrapped.kernel, before[7])
-        capture.uninstall()
+        with mock.patch.object(
+            atexit, "unregister", wraps=atexit.unregister
+        ) as unregister:
+            capture.uninstall()
+        unregister.assert_called_once_with(capture.finish)
         self.assertEqual(snapshot(), before)
 
 

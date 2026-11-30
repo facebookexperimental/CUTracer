@@ -34,6 +34,7 @@ _SECTION_HEADERS = {
     "# Core dependencies": "core",
     "# CLP support": "clp",
     "# Development dependencies": "dev",
+    "# Test dependencies": "test",
 }
 
 _NAME_RE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)")
@@ -116,6 +117,7 @@ class DependencySyncTest(unittest.TestCase):
             "core": project.get("dependencies", []),
             "clp": optional.get("clp", []),
             "dev": optional.get("dev", []),
+            "test": optional.get("test", []),
         }
         cls.actual = _parse_requirements_txt(manifest_dir / "requirements.txt")
 
@@ -152,6 +154,9 @@ class DependencySyncTest(unittest.TestCase):
 
     def test_dev_dependencies_in_sync(self) -> None:
         self._assert_section_in_sync("dev")
+
+    def test_test_dependencies_in_sync(self) -> None:
+        self._assert_section_in_sync("test")
 
 
 if __name__ == "__main__":

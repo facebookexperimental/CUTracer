@@ -12,7 +12,7 @@ The package captures traces by running a program under `cutracer.so`; reads, que
 
 ```bash
 cd /path/to/CUTracer/python
-pip install -e ".[dev]"
+pip install -e ".[dev,test]"
 ```
 
 ### For Production Use
@@ -219,7 +219,7 @@ CTX 0x58a0c0 - CTA 0,0,0 - warp 0 - LDC R1, c[0x0][0x28] ;:
 
 ## Contributing
 
-1. Install development dependencies: `pip install -e ".[dev]"`
+1. Install development dependencies: `pip install -e ".[dev,test]"`
 2. Make your changes
 3. Run tests: `python -m unittest discover -s tests -v`
 4. Run type checker: `mypy cutracer/`
