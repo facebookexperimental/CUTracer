@@ -103,9 +103,10 @@ elif [ -f "/opt/miniconda3/etc/profile.d/conda.sh" ]; then
   # interpreter we use for verification / running tests below.
   python -m pip install pandas
 
-  # Install cutracer in editable mode; test_query_cli_clp.py needs the clp extra.
+  # Install cutracer in editable mode; test_query_cli_clp.py needs the clp
+  # extra and the Python unit tests need the test extra.
   echo "📦 Installing cutracer Python package..."
-  python -m pip install -e "$PROJECT_ROOT/python[clp]"
+  python -m pip install -e "$PROJECT_ROOT/python[clp,test]"
 else
   echo "⚠️ Conda activation script not found, skipping."
 fi

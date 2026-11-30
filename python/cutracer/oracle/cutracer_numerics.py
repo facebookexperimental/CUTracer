@@ -1658,6 +1658,7 @@ _HOOKS: List[Tuple[Any, str, Any, Any, bool]] = []
 # Wrappers registered as TorchScript builtins, unregistered by `uninstall()`.
 _SCRIPT_BUILTINS: List[Any] = []
 _ORIGINAL = "_cutracer_numerics_original"
+_HYPOTHESIS_PROFILE = "cutracer_numerics"
 _previous_hypothesis_profile: Optional[str] = None
 _fork_hook_registered = False
 # Whether `install()` already said why it captures nothing.
@@ -2267,18 +2268,22 @@ def _pin_hypothesis() -> None:
         from hypothesis import HealthCheck, Phase, settings
     except ImportError:
         return
-    _previous_hypothesis_profile = (
-        getattr(settings, "_current_profile", None) or "default"
-    )
+    if _previous_hypothesis_profile is None:
+        current = getattr(settings, "_current_profile", None) or "default"
+        # Another capture copy may already have pinned the profile; restoring
+        # to it would leave the process pinned after every uninstall.
+        _previous_hypothesis_profile = (
+            "default" if current == _HYPOTHESIS_PROFILE else current
+        )
     settings.register_profile(
-        "cutracer_numerics",
+        _HYPOTHESIS_PROFILE,
         derandomize=True,
         database=None,
         deadline=None,
         suppress_health_check=list(HealthCheck),
         phases=[Phase.explicit, Phase.reuse, Phase.generate],
     )
-    settings.load_profile("cutracer_numerics")
+    settings.load_profile(_HYPOTHESIS_PROFILE)
 
 
 def _restore_hypothesis() -> None:
@@ -2288,7 +2293,11 @@ def _restore_hypothesis() -> None:
     try:
         from hypothesis import settings
 
-        settings.load_profile(_previous_hypothesis_profile)
+        settings.load_profile(
+            "default"
+            if _previous_hypothesis_profile == _HYPOTHESIS_PROFILE
+            else _previous_hypothesis_profile
+        )
     except Exception:  # noqa: B902
         pass
     _previous_hypothesis_profile = None
