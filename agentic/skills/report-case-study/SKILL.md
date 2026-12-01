@@ -319,3 +319,10 @@ Verify all of the following:
 
 If a headline claim fails this audit, narrow it or mark it unresolved. Do not
 fill the gap with a plausible narrative.
+
+## 7. Hand off to a case registry
+
+If the environment provides a case registry and a skill or command that
+records a finished report in it, run that step after the audit passes and
+the report is published. Recording a case is a write to shared data, like
+publishing: do it only when the user asked for it or the task included it.
