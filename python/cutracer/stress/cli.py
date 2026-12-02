@@ -823,6 +823,11 @@ def _run_plan(
     report_out = report_path or f"{output_dir}/stress_report.json"
     _save_plan_report(plan, report_out, _report_extra(verdict, confirmation, confirm))
     for run in plan.runs:
+        if run.kernel_filters_added:
+            click.echo(
+                f"{run.mode}: widened -k with {', '.join(run.kernel_filters_added)}",
+                err=True,
+            )
         if run.status != MODE_RAN or run.result is None:
             click.echo(f"{run.mode}: {run.status} ({run.reason})", err=True)
             continue

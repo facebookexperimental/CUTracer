@@ -1280,6 +1280,7 @@ class _PdlEvidence:
     testable: int = 0
     covered: int = 0
     uninstrumented: Tuple[str, ...] = ()
+    uninstrumented_filters: Tuple[str, ...] = ()
 
     def merge(self, other: "_PdlEvidence") -> "_PdlEvidence":
         return _PdlEvidence(
@@ -1292,6 +1293,11 @@ class _PdlEvidence:
             testable=self.testable + other.testable,
             covered=self.covered + other.covered,
             uninstrumented=_first_names(self.uninstrumented, other.uninstrumented),
+            uninstrumented_filters=tuple(
+                dict.fromkeys(
+                    (*self.uninstrumented_filters, *other.uninstrumented_filters)
+                )
+            ),
         )
 
 
@@ -1301,10 +1307,12 @@ class _Producers:
     early from: the launch before it on its stream and, while each of those
     used stream serialization itself, the launch before that. `instrumented`
     says whether CUTracer instrumented all of them; `uninstrumented` names a
-    few that it did not."""
+    few that it did not, and `uninstrumented_filters` holds their mangled
+    names (or kernel names when `mangled_name` is absent) for `-k` widening."""
 
     instrumented: bool
     uninstrumented: Tuple[str, ...] = ()
+    uninstrumented_filters: Tuple[str, ...] = ()
 
 
 def _uses_pdl(attributes: Mapping[str, Any]) -> bool:
@@ -1324,6 +1332,14 @@ def _serializes(attributes: object) -> bool:
     )
 
 
+def _producer_filter(event: Mapping[str, Any]) -> Tuple[str, ...]:
+    mangled = event.get("mangled_name")
+    if isinstance(mangled, str) and mangled.strip() and "," not in mangled:
+        return (mangled.strip(),)
+    name = str(event.get("kernel_name") or "").strip()
+    return (name,) if name else ()
+
+
 def _producers_after(
     event: Mapping[str, Any], listed: set[str], before: Optional[_Producers]
 ) -> _Producers:
@@ -1333,11 +1349,13 @@ def _producers_after(
     serialization."""
     instrumented = event.get("kernel_checksum") in listed
     names = () if instrumented else (str(event.get("kernel_name")),)
+    filters = () if instrumented else _producer_filter(event)
     if before is None or not _serializes(event.get("launch_attributes")):
-        return _Producers(instrumented, names)
+        return _Producers(instrumented, names, filters)
     return _Producers(
         instrumented and before.instrumented,
         _first_names(names, before.uninstrumented),
+        tuple(dict.fromkeys((*filters, *before.uninstrumented_filters))),
     )
 
 
@@ -1415,6 +1433,7 @@ def _process_pdl_evidence(
     kinds = dict.fromkeys((_PDL_FIRST, _PDL_UNPAIRED, _PDL_COVERED, _PDL_UNCOVERED), 0)
     attributed = graph = 0
     uninstrumented: Tuple[str, ...] = ()
+    uninstrumented_filters: Tuple[str, ...] = ()
     for context in _launch_contexts(events, listed):
         if "nonblocking_launches" not in context.event:
             continue
@@ -1428,6 +1447,11 @@ def _process_pdl_evidence(
         kinds[kind[0]] += 1
         if kind[1] is not None and not kind[1].instrumented:
             uninstrumented = _first_names(uninstrumented, kind[1].uninstrumented)
+            uninstrumented_filters = tuple(
+                dict.fromkeys(
+                    (*uninstrumented_filters, *kind[1].uninstrumented_filters)
+                )
+            )
     testable = kinds[_PDL_COVERED] + kinds[_PDL_UNCOVERED]
     return _PdlEvidence(
         launches=len(events),
@@ -1439,6 +1463,7 @@ def _process_pdl_evidence(
         testable=testable,
         covered=kinds[_PDL_COVERED],
         uninstrumented=uninstrumented,
+        uninstrumented_filters=uninstrumented_filters,
     )
 
 

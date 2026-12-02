@@ -13,7 +13,9 @@ control arm that ran before it) shows, is skipped.
 
 from __future__ import annotations
 
+import dataclasses
 import os
+import re
 import time
 from dataclasses import dataclass, field
 from typing import Any, Collection, Dict, List, Optional, Sequence
@@ -78,6 +80,8 @@ class ModeRun:
     # and the user did not name the mode (see `run_stress_plan`). A clean
     # verdict names it.
     coverage_gap: bool = False
+    # Producer filters automatically appended to `-k` for this mode's search.
+    kernel_filters_added: tuple[str, ...] = ()
 
     @property
     def mode(self) -> str:
@@ -97,6 +101,8 @@ class ModeRun:
         }
         if self.coverage_gap:
             entry["coverage_gap"] = True
+        if self.kernel_filters_added:
+            entry["kernel_filters_added"] = list(self.kernel_filters_added)
         return entry
 
 
@@ -237,6 +243,55 @@ _PDL_UNKNOWN = (
     "launch uses programmatic dependent launch (PDL); `--strategy pdl` alone "
     "runs it anyway"
 )
+
+
+def _pdl_filter_token(name: str) -> str:
+    """A comma-free substring of an unmangled kernel name suitable for `-k`."""
+    stripped = name.replace("(anonymous namespace)::", "")
+    while True:
+        updated = re.sub(r"<[^<>]*>", "", stripped)
+        if updated == stripped:
+            break
+        stripped = updated
+    prefix = stripped.split("(", 1)[0].strip()
+    if "::" in prefix:
+        prefix = prefix.split("::")[-1].strip()
+    tokens = prefix.split()
+    token = tokens[-1].lstrip("*&") if tokens else name.split(",", 1)[0].strip()
+    return token or name.split(",", 1)[0].strip()
+
+
+def _widen_pdl_kernel_filters(
+    config: StressConfig, evidence: Optional[_PdlEvidence]
+) -> tuple[StressConfig, tuple[str, ...]]:
+    """Widen `config.kernel_filters` with uninstrumented upstream PDL producers
+    discovered by an earlier control arm (using their exact `mangled_name`, or
+    `_pdl_filter_token` when an event has no `mangled_name`) so `pdl` can
+    instrument their stores."""
+    if (
+        not get_mode(config.strategy).needs_pdl
+        or not config.kernel_filters
+        or config.exact_kernel_name is not None
+        or config.exact_kernel_checksum is not None
+        or evidence is None
+        or not evidence.testable
+        or evidence.covered >= evidence.testable
+        or not evidence.uninstrumented_filters
+    ):
+        return config, ()
+    existing = [f.strip() for f in config.kernel_filters.split(",") if f.strip()]
+    added = tuple(
+        dict.fromkeys(
+            token
+            for raw in evidence.uninstrumented_filters
+            if (token := _pdl_filter_token(raw))
+            and not any(f in raw or token == f for f in existing)
+        )
+    )
+    if not added:
+        return config, ()
+    widened = ",".join(dict.fromkeys([*existing, *added]))
+    return dataclasses.replace(config, kernel_filters=widened), added
 
 
 def _pdl_check(
@@ -501,6 +556,14 @@ def run_stress_plan(  # noqa: C901
         profile = _profile(run.config)
         scope = _launch_scope(run.config)
         if profile not in baselines:
+            widened, added = _widen_pdl_kernel_filters(run.config, evidence.get(scope))
+            if widened is not run.config:
+                members[profile].remove(run)
+                run.config = widened
+                run.kernel_filters_added = added
+                profile = _profile(run.config)
+                scope = _launch_scope(run.config)
+                members.setdefault(profile, []).append(run)
             early = _pdl_check(run, evidence.get(scope), baseline=None)
             if early is not None:
                 _record_pdl_check(run, early, named)
