@@ -765,7 +765,8 @@ __device__ void quarantine_shared_memory(ExitQuarantineState* state, uint64_t ct
         observed |= static_cast<uint64_t>(value) << (b * 8u);
       }
     }
-    if (observed != (exit_quarantine_poison(offset, cta) & mask)) {
+    const uint64_t expected = exit_quarantine_poison(offset, cta) & mask;
+    if (observed != expected && !exit_quarantine_is_quiescent_mbarrier(observed, mask)) {
       record_exit_quarantine_change(state, cta, offset, observed, mask);
     }
   }
