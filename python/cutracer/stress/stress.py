@@ -332,6 +332,7 @@ class StressConfig:
     delay_ladder_ns: List[int]
     enable_prob: float = 1.0
     warpgroup_ids: List[int] = field(default_factory=list)
+    auto_warpgroups: bool = False
     attempts_per_delay: int = 3
     stop_on_first: bool = True
     # Non-zero oracle exit codes that mean "ran, but did not reproduce". Other
@@ -456,8 +457,19 @@ class StressConfig:
                 f"{self.isolate_by!r}"
             )
         if get_mode(self.strategy).isolates_targets:
-            if self.warpgroup_ids:
-                raise ValueError("warpgroup_ids do not apply to an isolate search")
+            if self.warpgroup_ids or self.auto_warpgroups:
+                raise ValueError(
+                    "warpgroup_ids and auto_warpgroups do not apply to an isolate search"
+                )
+        elif (
+            self.auto_warpgroups
+            and not self.warpgroup_ids
+            and self.resume_result is not None
+        ):
+            raise ValueError(
+                "resuming a stress search does not support auto_warpgroups; pass "
+                "explicit warpgroup_ids or auto_warpgroups=False"
+            )
         elif (
             self.isolate_by is not None
             or self.isolate_max_targets is not None
@@ -1632,14 +1644,16 @@ def _isolate_targets(  # noqa: C901
 
     Named-barrier targets come from the `barriers` the control arm's delay
     dumps list (see `_barrier_targets`). Warp targets are grouped by
-    instrumented kernel in first-launch order; within each kernel, cluster
-    ranks run high to low and warps ascending. Higher ranks come first: in a
-    multi-CTA kernel rank 0 usually leads, and a warp of a peer CTA whose work
-    is predicated off is the one most easily left out of the release
-    protocol. Targets are collected from every instrumented launch shape,
-    without combining one kernel's warps with another's cluster ranks; a
-    target named for several kernels is tried once, because one attempt
-    delays that warp of every kernel it launches in.
+    instrumented kernel in first-launch order; within each kernel,
+    auto-discovered warps are interleaved by intra-warpgroup offset (0..3),
+    cluster rank high to low, and warpgroup index (explicit `isolate_ranks`
+    and `isolate_warps` run cluster ranks high to low and warps ascending).
+    Higher ranks come first: in a multi-CTA kernel rank 0 usually leads, and a
+    warp of a peer CTA whose work is predicated off is the one most easily
+    left out of the release protocol. Targets are collected from every
+    instrumented launch shape, without combining one kernel's warps with
+    another's cluster ranks; a target named for several kernels is tried once,
+    because one attempt delays that warp of every kernel it launches in.
     """
     if _isolate_by(config) == ISOLATE_BY_BARRIER:
         targets = _barrier_targets(config, barriers)
@@ -1676,11 +1690,14 @@ def _isolate_targets(  # noqa: C901
     targets: List[DelayTarget] = []
     seen: set[DelayTarget] = set()
     for geometry in geometries:
-        warps = (
-            sorted(set(config.isolate_warps))
-            if config.isolate_warps is not None
-            else list(range(min(_MAX_WARPS, geometry.warps)))
-        )
+        if config.isolate_warps is not None:
+            warp_groups: Sequence[Sequence[int]] = (sorted(set(config.isolate_warps)),)
+        else:
+            limit = min(_MAX_WARPS, geometry.warps)
+            warp_groups = tuple(
+                tuple(warp for warp in range(wg_offset, limit, 4))
+                for wg_offset in range(min(4, limit))
+            )
         if config.isolate_ranks is not None:
             # An explicit rank names a CTA of a multi-CTA cluster (see
             # `_validate_target_launch`); pairing it with a launch that has
@@ -1697,12 +1714,13 @@ def _isolate_targets(  # noqa: C901
             shape_ranks = range(geometry.cluster_size - 1, -1, -1)
         else:
             shape_ranks = (None,)
-        for rank in shape_ranks:
-            for warp in warps:
-                target = DelayTarget(warp, rank)
-                if target not in seen:
-                    seen.add(target)
-                    targets.append(target)
+        for group in warp_groups:
+            for rank in shape_ranks:
+                for warp in group:
+                    target = DelayTarget(warp, rank)
+                    if target not in seen:
+                        seen.add(target)
+                        targets.append(target)
     if not targets:
         if config.isolate_ranks is not None:
             raise ValueError(
@@ -1779,13 +1797,19 @@ class _Trial:
     target: Optional[DelayTarget] = None
 
 
-def _trial_schedule(config: StressConfig, targets: List[DelayTarget]) -> List[_Trial]:
+def _trial_schedule(
+    config: StressConfig,
+    targets: List[DelayTarget],
+    geometries: Sequence[_LaunchGeometry] = (),
+) -> List[_Trial]:
     """Every planned attempt, in run order.
 
     A random search sweeps the delay ladder outermost, each delay over every
-    warpgroup. An isolate search gives each target every delay before moving
-    to the next target, so a finding on an early target does not wait for the
-    whole ladder to run on every other target first.
+    explicit warpgroup, or (with `auto_warpgroups`) runs every rung and attempt
+    with `warpgroup=None` first and then sweeps each live warpgroup. An isolate
+    search gives each target every delay before moving to the next target, so a
+    finding on an early target does not wait for the whole ladder to run on
+    every other target first.
     """
     attempts = range(config.attempts_per_delay)
     if get_mode(config.strategy).isolates_targets:
@@ -1795,12 +1819,30 @@ def _trial_schedule(config: StressConfig, targets: List[DelayTarget]) -> List[_T
             for delay_ns in config.delay_ladder_ns
             for attempt in attempts
         ]
-    warpgroups: List[Optional[int]] = [int(x) for x in config.warpgroup_ids] or [None]
-    return [
-        _Trial(delay_ns, attempt, warpgroup=warpgroup)
+    if config.warpgroup_ids:
+        return [
+            _Trial(delay_ns, attempt, warpgroup=int(warpgroup))
+            for delay_ns in config.delay_ladder_ns
+            for warpgroup in config.warpgroup_ids
+            for attempt in attempts
+        ]
+    all_warps = [
+        _Trial(delay_ns, attempt, warpgroup=None)
         for delay_ns in config.delay_ladder_ns
-        for warpgroup in warpgroups
         for attempt in attempts
+    ]
+    if not config.auto_warpgroups:
+        return all_warps
+    max_warps = max((g.warps for g in geometries), default=0)
+    num_wgs = min(8, (max_warps + 3) // 4) if max_warps >= 8 else 0
+    return [
+        *all_warps,
+        *(
+            _Trial(delay_ns, attempt, warpgroup=warpgroup)
+            for delay_ns in config.delay_ladder_ns
+            for warpgroup in range(num_wgs)
+            for attempt in attempts
+        ),
     ]
 
 
@@ -2754,14 +2796,15 @@ def _run_baseline(
     them apart. `--delay-enable-prob 0` keeps the instrumentation and removes
     only the stalls, which is the variable the search manipulates.
 
-    No dump path is passed for a random search: an all-disabled config is not
-    worth keeping, and not writing one keeps the baseline out of the search's
-    config namespace. An isolate search runs each control run in a scratch
-    directory with a dump and kernel events, to learn which warps and cluster
-    ranks the instrumented launches have, and so does a mode that needs PDL
-    launches or overlaps launches, to learn whether any launch uses PDL and to
-    do the same host work per launch as its attempts; `capture_geometry` does
-    the same for a control arm that several modes share.
+    No dump path is passed for a random search with fixed warpgroup targeting:
+    an all-disabled config is not worth keeping, and not writing one keeps the
+    baseline out of the search's config namespace. An isolate search or an
+    `auto_warpgroups` search runs each control run in a scratch directory with
+    a dump and kernel events, to learn which warps and cluster ranks the
+    instrumented launches have, and so does a mode that needs PDL launches or
+    overlaps launches, to learn whether any launch uses PDL and to do the same
+    host work per launch as its attempts; `capture_geometry` does the same for
+    a control arm that several modes share.
 
     No run starts with less than `MIN_RUN_BUDGET_S` left before `deadline`;
     the runs that do not start leave the control arm incomplete.
@@ -2778,7 +2821,10 @@ def _run_baseline(
     delay_ns = config.delay_ladder_ns[0]
     mode = get_mode(config.strategy)
     capture = (
-        mode.isolates_targets or mode.needs_pdl or mode.nonblocking_launches
+        mode.isolates_targets
+        or mode.needs_pdl
+        or mode.nonblocking_launches
+        or (config.auto_warpgroups and not config.warpgroup_ids)
         if capture_geometry is None
         else capture_geometry
     )
@@ -3281,7 +3327,7 @@ def run_stress(  # noqa: C901
             targets = _target_window(config, discovered)
             if len(targets) < len(discovered):
                 targets_total = len(discovered)
-    schedule = _trial_schedule(config, targets)
+    schedule = _trial_schedule(config, targets, baseline.geometries)
     planned_trials = len(schedule)
     binaries = _known_binaries(baseline.barriers)
     for target in targets:

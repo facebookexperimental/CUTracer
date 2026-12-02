@@ -59,6 +59,9 @@ class StressMode:
     # The mode applies only to a program that launches a kernel with
     # programmatic dependent launch (PDL) outside a CUDA graph.
     needs_pdl: bool = False
+    # When no explicit warpgroup_ids are given, sweep all warps at once and
+    # then each live warpgroup observed in the control arm's geometries.
+    auto_warpgroups: bool = False
 
     def __post_init__(self) -> None:
         if self.delay_mode not in ("random", "fixed"):
@@ -128,6 +131,7 @@ RANDOM = StressMode(
     delay_patterns=None,
     isolate_by=None,
     enable_prob=0.1,
+    auto_warpgroups=True,
 )
 
 # A single 1 ms rung lets a producer lap an unreleasing consumer by many phases,

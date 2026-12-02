@@ -92,6 +92,7 @@ _MODE_OPTIONS: dict[str, Callable[[str], Any]] = {
     "delay_patterns": str,
     "enable_prob": float,
     "warpgroup_ids": _parse_int_list,
+    "auto_warpgroups": _parse_bool,
     "isolate_ranks": _parse_int_list,
     "isolate_warps": _parse_int_ranges,
     "isolate_max_targets": int,
@@ -165,6 +166,7 @@ def _mode_config(
         "kernel_timeout_s": mode.kernel_timeout_s,
         "hang_is_bug": mode.hang_is_bug,
         "exit_quarantine_ns": mode.exit_quarantine_ns,
+        "auto_warpgroups": mode.auto_warpgroups,
         **shared,
         **options,
     }
@@ -566,8 +568,12 @@ def _plain_line(config: StressConfig) -> str:
 def _plan_line(config: StressConfig) -> str:
     if get_mode(config.strategy).isolates_targets:
         placements = "targets"
+    elif config.warpgroup_ids:
+        placements = f"{len(config.warpgroup_ids)} warpgroup(s)"
+    elif config.auto_warpgroups:
+        placements = "all + live warpgroup(s)"
     else:
-        placements = f"{len(config.warpgroup_ids) or 1} warpgroup(s)"
+        placements = "1 warpgroup(s)"
     return (
         f"{len(config.delay_ladder_ns)} delays x {placements} x "
         f"{config.attempts_per_delay} attempts"

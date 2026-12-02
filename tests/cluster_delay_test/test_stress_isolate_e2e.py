@@ -64,9 +64,10 @@ class StressIsolateE2ETest(unittest.TestCase):
 
         self.assertTrue(result.reproduced, result.to_dict())
         self.assertEqual(result.attribution, ATTRIBUTION_ATTRIBUTED)
-        # 3 warps x 2 cluster ranks; rank 1's warps 0 and 1 pass first.
+        # 3 warps x 2 cluster ranks, ordered by warp and then rank high to low:
+        # (rank, warp) = (1, 0), (0, 0), (1, 1) and (0, 1) pass first.
         self.assertEqual(len(result.targets), 6)
-        self.assertEqual(result.completed_trials, 3)
+        self.assertEqual(result.completed_trials, 5)
         assert result.triggering is not None
         self.assertEqual(result.triggering.symptom, SYMPTOM_HANG)
         self.assertEqual(
