@@ -188,6 +188,11 @@ main.add_command(sass_command)
 main.add_command(stress_command)
 main.add_command(trace_command)
 main.add_command(validate_command)
+if is_fbcode():
+    from cutracer.fb.commands import internal_commands
+
+    for _command in internal_commands():
+        main.add_command(_command)
 
 
 if __name__ == "__main__":
