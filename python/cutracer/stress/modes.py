@@ -90,6 +90,27 @@ LDS = StressMode(
     isolate_by=None,
 )
 
+# Delaying shared-memory stores, TMA/bulk global stores and TMEM transfers
+# (both stores and loads) separates a producer or TMEM stage from a consumer
+# that reads before the write lands. Substring `STS` also matches `STSM`
+# (`stmatrix`) and `LDGSTS` (`cp.async` global-to-shared producer copies) by
+# design, and `LDT`/`STT` also match `LDTM`/`STTM`. Only the `STS` pattern is
+# calibrated on a known race (`pc_missing_wait` on B200, missing an mbarrier
+# wait between an `STS.128` producer and an `LDS.128` consumer, which
+# reproduces on the first 50 us attempt and reduces to `STS.128`).
+STS = StressMode(
+    name="sts",
+    summary="random per-thread delays before shared-memory, TMEM and TMA "
+    "stores and TMEM loads, every point on: a late producer or TMEM transfer "
+    "whose consumer reads before the write lands",
+    delay_ladder_ns=(50_000, 10_000),
+    attempts_per_delay=2,
+    kernel_timeout_s=0,
+    hang_is_bug=False,
+    delay_patterns="STS,STAS,UTMASTG,UBLKCP.G,LDT,STT",
+    isolate_by=None,
+)
+
 # CUTracer's built-in point set (memory accesses and synchronization) delays
 # almost every warp at almost every step when every point is on, which keeps
 # their relative order: 0 of 18 attempts on the two running-max races. With a
@@ -217,7 +238,7 @@ PDL = StressMode(
 def get_modes() -> dict[str, StressMode]:
     """Every mode by name, in the order a multi-mode search runs them (the
     default plan runs those `in_default_plan`)."""
-    return {mode.name: mode for mode in (LDS, PDL, RANDOM, ISOLATE, BAR)}
+    return {mode.name: mode for mode in (LDS, PDL, STS, RANDOM, ISOLATE, BAR)}
 
 
 def get_mode(name: str) -> StressMode:
