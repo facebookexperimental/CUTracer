@@ -588,6 +588,13 @@ static bool should_instrument_instr_by_trace_category(Instr* instr) {
   return should_instrument_trace_category(category);
 }
 
+// The deadlock check retires a warp when it sees the warp's EXIT, so category
+// filters keep EXIT. Without it, a warp that exited stays active with its last
+// traced instruction and counts as progressing for as long as the kernel runs.
+static bool is_exit_for_deadlock_check(Instr* instr) {
+  return is_analysis_type_enabled(AnalysisType::DEADLOCK_DETECTION) && strcmp(instr->getOpcodeShort(), "EXIT") == 0;
+}
+
 /**
  * @brief Check if an instruction should receive delay injection.
  *
@@ -828,8 +835,10 @@ bool instrument_function_if_needed(CUcontext ctx, CUfunction func) {
       OperandContext op_ctx;  // Context for implicit register collection
       int mref_idx = 0;
       int opcode_id = instr->getIdx();
+      const bool exit_for_deadlock_check = is_exit_for_deadlock_check(instr);
       const bool trace_instruction_selected =
-          should_instrument_instr_by_trace_category(instr) && should_instrument_trace_pc(instr->getOffset());
+          (exit_for_deadlock_check || should_instrument_instr_by_trace_category(instr)) &&
+          should_instrument_trace_pc(instr->getOffset());
       sass_by_opcode[opcode_id] = std::string(instr->getSass());
 
       // Collect SASS binary encoding (nvbit 1.8+)
@@ -955,7 +964,7 @@ bool instrument_function_if_needed(CUcontext ctx, CUfunction func) {
       }
 
       // Choose instrumentation based on enabled types (only if this instruction passes category filter)
-      if (trace_instruction_selected && should_instrument_instr_by_category(instr)) {
+      if (trace_instruction_selected && (exit_for_deadlock_check || should_instrument_instr_by_category(instr))) {
         if (is_instrument_type_enabled(InstrumentType::OPCODE_ONLY)) {
           // Lightweight instrumentation for instruction histogram analysis.
           // This sends minimal data (opcode_id, warp_id) to the CPU, reducing

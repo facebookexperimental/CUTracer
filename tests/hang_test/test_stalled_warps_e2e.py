@@ -35,7 +35,9 @@ class StalledWarpsE2ETest(unittest.TestCase):
         self.output_dir = tempfile.mkdtemp(prefix="cutracer_stalled_warps_")
         self.addCleanup(shutil.rmtree, self.output_dir, ignore_errors=True)
 
-    def _run(self) -> tuple[str, dict[str, Any]]:
+    def _run(
+        self, *, instr_categories: str | None = None
+    ) -> tuple[str, dict[str, Any]]:
         """Run the binary under the deadlock check.
 
         Returns the output and the last warp status snapshot.
@@ -45,7 +47,7 @@ class StalledWarpsE2ETest(unittest.TestCase):
             instrument="reg_trace",
             analysis="deadlock_detection",
             kernel_filters="stalled_warps_kernel",
-            instr_categories=None,
+            instr_categories=instr_categories,
             trace_format=None,
             output_dir=self.output_dir,
             verbose=None,
@@ -89,3 +91,13 @@ class StalledWarpsE2ETest(unittest.TestCase):
         }
         self.assertEqual(len(last_instructions), 1, last_instructions)
         self.assertIn("BAR.SYNC", last_instructions.pop())
+
+    def test_category_filter_keeps_the_exits(self) -> None:
+        # The last synchronization CTA 1's warps execute is a non-blocking poll.
+        _, snapshot = self._run(instr_categories="sync")
+
+        self.assertEqual(
+            self._statuses(snapshot),
+            {0: "LOOPING", 1: "BARRIER", 2: "BARRIER", 3: "BARRIER"},
+        )
+        self.assertEqual(snapshot["warp_statistics"]["summary"]["finished_warps"], 4)

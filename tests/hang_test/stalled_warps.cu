@@ -10,7 +10,9 @@
 // CTA 0, 4 warps:
 //   warp 0     spins on an mbarrier phase that never completes (try_wait loop);
 //   warps 1-3  wait at named barrier 1 for 128 threads, which only 96 reach.
-// CTA 1: every warp polls the same barrier once (test_wait) and exits.
+// CTA 1: every warp polls the same barrier once (test_wait) and exits. Under
+//        --instr-categories sync the poll is the last traced instruction
+//        before EXIT.
 //
 // Usage: stalled_warps
 // The kernel never returns. Exit codes: 2 = CUDA error, 77 = the GPU is older

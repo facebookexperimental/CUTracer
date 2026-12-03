@@ -84,6 +84,7 @@ Unrecognized string names or out-of-range numeric values cause a fatal error.
 - Case-insensitive
 - Empty or unset means all instructions are instrumented (no filtering)
 - Setting the variable with no valid category names prints a WARNING
+- With `CUTRACER_ANALYSIS=deadlock_detection`, `EXIT` is instrumented whatever the categories (here and in `CUTRACER_TRACE_INSTR_CATEGORIES`): the deadlock check needs it to retire warps that exit
 
 **Example** — trace only MMA and TMA instructions:
 
