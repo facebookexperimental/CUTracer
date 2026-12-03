@@ -167,8 +167,7 @@ WarpStatusSummary collect_warp_status(CTXstate* ctx_state, uint64_t current_kern
       // Last instruction from ring buffer
       const WarpLoopState* ls = (loop_iter != ctx_state->loop_states.end()) ? &loop_iter->second : nullptr;
       if (ls && ls->filled > 0 && sass_map) {
-        int idx_last = (ls->head + (int)ls->filled + PC_HISTORY_LEN - 1) % PC_HISTORY_LEN;
-        entry.last_instruction = make_instruction_info(ls->history[idx_last], sass_map);
+        entry.last_instruction = make_instruction_info(ls->newest(), sass_map);
       }
     }
 

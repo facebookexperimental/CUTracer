@@ -128,9 +128,7 @@ The report looks like this:
     Warp57[14,0,0]: LOOPING(inactive=0s, period=6, repeat=812) last_seen=0s
 ```
 
-Under each warp the report prints its `Last:` instruction, or the loop body
-for a `LOOPING` warp. `Last:` is often wrong; take each warp's last
-instructions from the trace (step 3).
+Under each warp the report prints its `Last:` instruction, the newest record CUTracer received from the warp, or the loop body for a `LOOPING` warp. The trace shows the instructions before it (step 3).
 
 The same data is in `<dir>/*_warp_status_summary.ndjson`. `cutracer analyze warp-summary <trace>.ndjson` recomputes completed, in-progress and never-seen warps from the trace and prints the report's never-executed count for the same launch. It counts never-seen warps against the grid in the trace header, except under a warp mask, instruction window, PC filter or category filter, which hide warps that ran.
 
@@ -143,10 +141,7 @@ The same data is in `<dir>/*_warp_status_summary.ndjson`. `cutracer analyze warp
 
 ## 3. Read each active warp's last instructions
 
-The trace is authoritative for what it recorded; a missing record proves
-nothing when the trace was capped or windowed. Confirm the instruction the warp report prints
-for each warp (`Last:`, `last_instruction`) against the trace; it has named
-instructions near the start of the kernel for warps stuck much later.
+The trace is authoritative for what it recorded; a missing record proves nothing when the trace was capped or windowed. The warp report's `Last:` (`last_instruction` in the warp status file) stays current after `--trace-size-limit-mb` stops the trace, since the deadlock check keeps reading records.
 
 ```bash
 cutracer query <trace>.ndjson -f "warp=<id>" --tail 5 --fields pc,sass,cta,warp

@@ -80,6 +80,11 @@ struct WarpLoopState {
   WarpLoopState()
       : head(0), filled(0), last_sig(0), last_period(0), repeat_cnt(0), loop_flag(false), first_loop_time(0) {
   }
+
+  // The record written last. Requires filled > 0.
+  const TraceRecordMerged& newest() const {
+    return history[(head + PC_HISTORY_LEN - 1) % PC_HISTORY_LEN];
+  }
 };
 
 /**
