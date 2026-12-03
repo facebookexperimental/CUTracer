@@ -582,6 +582,17 @@ static bool should_instrument_instr_by_category(Instr* instr) {
   return should_instrument;
 }
 
+// A large kernel has thousands of categorized instructions, so the default log
+// gets one line per function and -v adds one per instruction.
+static void log_instr_category_counts(const char* kernel_name, const std::map<InstrCategory, int>& counts) {
+  if (counts.empty()) return;
+  std::string summary;
+  for (const auto& [category, count] : counts) {
+    summary += std::string(" ") + get_instr_category_name(category) + "=" + std::to_string(count);
+  }
+  loprintf("Categorized instructions: kernel=%s%s (-v lists them)\n", kernel_name, summary.c_str());
+}
+
 static bool should_instrument_instr_by_trace_category(Instr* instr) {
   if (!has_trace_category_filter_enabled()) return true;
   InstrCategory category = detect_instr_category(instr->getSass());
@@ -1076,6 +1087,7 @@ bool instrument_function_if_needed(CUcontext ctx, CUfunction func) {
     // - Categorized instructions (MMA, TMA, SYNC, etc.) for tracing
     std::unordered_set<int> clock_ids;
     std::unordered_set<int> exit_ids;
+    std::map<InstrCategory, int> category_counts;
     for (std::map<int, std::string>::const_iterator it_sass = sass_by_opcode.begin(); it_sass != sass_by_opcode.end();
          ++it_sass) {
       const char* sass_cstr = it_sass->second.c_str();
@@ -1089,11 +1101,13 @@ bool instrument_function_if_needed(CUcontext ctx, CUfunction func) {
       // Detect instruction category and log if matched
       InstrCategory category = detect_instr_category(sass_cstr);
       if (category != InstrCategory::NONE) {
+        ++category_counts[category];
         const char* desc = get_instr_pattern_description(sass_cstr);
-        loprintf("%s detected: kernel=%s opcode_id=%d sass='%s' (%s)\n", get_instr_category_name(category),
-                 unmangled_name, it_sass->first, sass_cstr, desc ? desc : "");
+        loprintf_v("%s detected: kernel=%s opcode_id=%d sass='%s' (%s)\n", get_instr_category_name(category),
+                   unmangled_name, it_sass->first, sass_cstr, desc ? desc : "");
       }
     }
+    log_instr_category_counts(unmangled_name, category_counts);
     {
       std::unique_lock<std::shared_mutex> tables(ctx_state->instr_tables_mutex);
       ctx_state->id_to_sass_map[f] = std::move(sass_by_opcode);
