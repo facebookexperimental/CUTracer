@@ -67,7 +67,6 @@ struct WarpLoopState {
   uint8_t last_period;
   uint32_t repeat_cnt;
   bool loop_flag;
-  time_t first_loop_time;
 
   // Structure to hold complete loop information
   struct LoopInfo {
@@ -77,8 +76,7 @@ struct WarpLoopState {
 
   LoopInfo current_loop;
 
-  WarpLoopState()
-      : head(0), filled(0), last_sig(0), last_period(0), repeat_cnt(0), loop_flag(false), first_loop_time(0) {
+  WarpLoopState() : head(0), filled(0), last_sig(0), last_period(0), repeat_cnt(0), loop_flag(false) {
   }
 
   // The record written last. Requires filled > 0.
@@ -307,6 +305,16 @@ struct CTXstate {
  * @return void*
  */
 void* recv_thread_fun(void* args);
+
+/**
+ * @brief Whether a warp has sent no record for the no-data timeout.
+ *
+ * Such a warp waits where the deadlock check cannot see it, for example at a
+ * cluster barrier or in a loop that the instruction filters leave untraced, so
+ * the check does not count it as progressing. Always false when the no-data
+ * timeout is off.
+ */
+bool is_silent_warp(const CTXstate* ctx_state, const WarpKey& key, time_t now);
 
 /**
  * @brief Writes a set of histograms to a formatted CSV file.

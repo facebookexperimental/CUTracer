@@ -197,7 +197,7 @@ trace is complete only when its own `capture_completion` footer says so.
 With `-a deadlock_detection` and an NDJSON trace format, CUTracer appends a snapshot of the launch's warps to `<kernel log basename>_warp_status_summary.ndjson`, one JSON object per line. The file is appended to across runs.
 
 - The online hang check writes one at its first stalled check and one when it ends the kernel. The kernel and no-data timeouts write one when they end it.
-- Each snapshot has `kernel_launch_id`, `warp_statistics` (grid, block and finished, active and never-executed warps), `active_warps` (per-warp state, loop and last instruction) and `trigger`:
+- Each snapshot has `kernel_launch_id`, `warp_statistics` (grid, block and finished, active and never-executed warps), `active_warps` (per-warp state, loop and last instruction; `status` is `LOOPING`, `BARRIER`, `SILENT` or `PROGRESSING`) and `trigger`:
 
 | `trigger` field | Meaning |
 |---|---|

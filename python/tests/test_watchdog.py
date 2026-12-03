@@ -36,7 +36,7 @@ QUARANTINE_SUMMARY = (
 )
 POSSIBLE_HANG = (
     "Possible kernel hang: launch_id=7 — state(looping=12, barrier=4, "
-    "progressing=0) for 1 seconds."
+    "silent=0, progressing=0) for 1000 ms."
 )
 
 

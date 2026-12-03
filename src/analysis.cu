@@ -534,7 +534,6 @@ static void update_loop_state(CTXstate* ctx_state, const WarpKey& key, const reg
   if (state.repeat_cnt > LOOP_REPEAT_THRESH) {
     if (!state.loop_flag) {
       state.loop_flag = true;
-      state.first_loop_time = time(nullptr);
       // Capture the loop body records (one period) from the ring buffer in chronological order
       state.current_loop.period = period;
       state.current_loop.instructions.clear();
@@ -609,10 +608,18 @@ static void print_warp_status_summary(CTXstate* ctx_state, uint64_t current_kern
   }
 }
 
+bool is_silent_warp(const CTXstate* ctx_state, const WarpKey& key, time_t now) {
+  if (no_data_timeout_s == 0) return false;
+  const auto seen = ctx_state->last_seen_time_by_warp.find(key);
+  return seen != ctx_state->last_seen_time_by_warp.end() &&
+         now - seen->second >= static_cast<time_t>(no_data_timeout_s);
+}
+
 // Checks whether any active warp is still making progress, that is, neither at
-// a blocking barrier nor in a stable loop. ctx_state->hang_check decides when a
-// check is due and when a run of checks without progress ends the process.
-// Exited warps that have been quiet since their EXIT are pruned first.
+// a blocking barrier, in a stable loop, nor silent. ctx_state->hang_check
+// decides when a check is due and when a run of checks without progress ends
+// the process. Exited warps that have been quiet since their EXIT are pruned
+// first.
 static void check_kernel_hang(CTXstate* ctx_state, uint64_t current_kernel_launch_id) {
   const auto check_time = cutracer::HangCheckPolicy::Clock::now();
   if (!ctx_state->hang_check.due(check_time)) {
@@ -652,6 +659,7 @@ static void check_kernel_hang(CTXstate* ctx_state, uint64_t current_kernel_launc
 
   size_t looping_cnt = 0;
   size_t barrier_cnt = 0;
+  size_t silent_cnt = 0;
   size_t progressing_cnt = 0;
   for (const WarpKey& warp_key : ctx_state->active_warps) {
     bool is_looping = false;
@@ -671,32 +679,30 @@ static void check_kernel_hang(CTXstate* ctx_state, uint64_t current_kernel_launc
       barrier_cnt++;
     else if (is_looping)
       looping_cnt++;
+    else if (is_silent_warp(ctx_state, warp_key, now))
+      silent_cnt++;
     else
       progressing_cnt++;
   }
 
   // Hang trigger: no warp is progressing → kernel is effectively stalled.
-  // We partition active warps into three mutually exclusive categories:
+  // We partition active warps into four mutually exclusive categories:
   //  - barrier: the last observed instruction is BAR.SYNC.DEFER_BLOCKING
   //  - looping: not barrier and loop_flag == true (stable PC cycle detected)
-  //  - progressing: not barrier and loop_flag == false (still making forward progress)
+  //  - silent: neither, and no record for the no-data timeout (is_silent_warp)
+  //  - progressing: the rest (still making forward progress)
   // If progressing_cnt == 0 and warps remain after pruning, the system is stalled.
-  // This single condition covers the three intended hang scenarios:
-  //  (1) All barrier: barrier_cnt == active_warps.size(), looping_cnt == 0, progressing_cnt == 0
-  //  (2) Barrier + the rest looping: barrier_cnt > 0, looping_cnt > 0, progressing_cnt == 0
-  //  (3) All looping: looping_cnt == active_warps.size(), barrier_cnt == 0, progressing_cnt == 0
 
   const auto outcome = ctx_state->hang_check.record(check_time, ctx_state->active_warps.size(), progressing_cnt);
   if (outcome == cutracer::HangCheckPolicy::Outcome::Idle || outcome == cutracer::HangCheckPolicy::Outcome::Progress) {
     return;
   }
 
-  time_t hang_time = 0;
-  if (!ctx_state->loop_states.empty()) {
-    hang_time = now - ctx_state->loop_states.begin()->second.first_loop_time;
-  }
-  loprintf("Possible kernel hang: launch_id=%lu — state(looping=%zu, barrier=%zu, progressing=%zu) for %ld seconds.\n",
-           current_kernel_launch_id, looping_cnt, barrier_cnt, progressing_cnt, hang_time);
+  loprintf(
+      "Possible kernel hang: launch_id=%lu — state(looping=%zu, barrier=%zu, silent=%zu, progressing=%zu) for %lld "
+      "ms.\n",
+      current_kernel_launch_id, looping_cnt, barrier_cnt, silent_cnt, progressing_cnt,
+      static_cast<long long>(ctx_state->hang_check.stalled_for(check_time).count()));
   // The per-warp report can run to megabytes on a large grid. A long minimum
   // stall means many stalled checks, so report at the first and the last.
   const bool terminate = outcome == cutracer::HangCheckPolicy::Outcome::Terminate;
@@ -712,10 +718,10 @@ static void check_kernel_hang(CTXstate* ctx_state, uint64_t current_kernel_launc
   const auto& policy = ctx_state->hang_check.config();
   loprintf(
       "Deadlock sustained for %u checks at least %lld ms apart over %lld ms (minimum stall %lld ms): launch_id=%lu, "
-      "no active warp progressing (looping=%zu, barrier=%zu); sending SIGTERM.\n",
+      "no active warp progressing (looping=%zu, barrier=%zu, silent=%zu); sending SIGTERM.\n",
       ctx_state->hang_check.hits(), static_cast<long long>(policy.interval.count()),
       static_cast<long long>(ctx_state->hang_check.stalled_for(check_time).count()),
-      static_cast<long long>(policy.min_stall.count()), current_kernel_launch_id, looping_cnt, barrier_cnt);
+      static_cast<long long>(policy.min_stall.count()), current_kernel_launch_id, looping_cnt, barrier_cnt, silent_cnt);
   ctx_state->deadlock_termination_initiated = true;
   flush_log_files();
   fflush(stdout);

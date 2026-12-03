@@ -895,9 +895,9 @@ _CUTRACER_OPTIONS = [
         "-a",
         default=None,
         help="Analysis type(s): "
-        "deadlock_detection (classifies each warp as BARRIER, LOOPING, or "
-        "PROGRESSING, prints a warp report, and ends a hung run; enables "
-        "reg_trace); "
+        "deadlock_detection (classifies each warp as BARRIER, LOOPING, SILENT "
+        "(no record for --no-data-timeout-s), or PROGRESSING, prints a warp "
+        "report, and ends a hung run; enables reg_trace); "
         "random_delay (injects delays to expose races; needs --delay-ns); "
         "proton_instr_histogram (instruction counts per clock-delimited region; "
         "enables opcode_only)",
@@ -1079,8 +1079,9 @@ _CUTRACER_OPTIONS = [
         show_default=True,
         help="No-data timeout in seconds for silent hang detection (default: 15). "
         "Terminates the process when no trace data arrives for this duration. "
-        "Independent of deadlock detection (does not require -a deadlock_detection). "
-        "Set to 0 to disable.",
+        "Independent of deadlock detection (does not require -a deadlock_detection); "
+        "with it, a warp that sends no record for this long counts as SILENT, "
+        "not progressing. Set to 0 to disable.",
     ),
     click.option(
         "--hang-check-interval-ms",

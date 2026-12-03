@@ -162,7 +162,13 @@ WarpStatusSummary collect_warp_status(CTXstate* ctx_state, uint64_t current_kern
       if (itBar != ctx_state->last_is_defer_blocking_by_warp.end()) {
         is_barrier = itBar->second;
       }
-      entry.status = is_barrier ? WarpStatusKind::BARRIER : WarpStatusKind::PROGRESSING;
+      if (is_barrier) {
+        entry.status = WarpStatusKind::BARRIER;
+      } else if (is_silent_warp(ctx_state, warp_key, now)) {
+        entry.status = WarpStatusKind::SILENT;
+      } else {
+        entry.status = WarpStatusKind::PROGRESSING;
+      }
 
       // Last instruction from ring buffer
       const WarpLoopState* ls = (loop_iter != ctx_state->loop_states.end()) ? &loop_iter->second : nullptr;
@@ -232,7 +238,21 @@ static void finalize_hex_nibbles(int& hex_nibbles_max) {
   if (hex_nibbles_max > 16) hex_nibbles_max = 16;
 }
 
-// Print the "Last: ..." line for a non-looping warp. Shared by BARRIER and PROGRESSING branches.
+static const char* status_name(WarpStatusKind status) {
+  switch (status) {
+    case WarpStatusKind::LOOPING:
+      return "LOOPING";
+    case WarpStatusKind::BARRIER:
+      return "BARRIER";
+    case WarpStatusKind::SILENT:
+      return "SILENT";
+    case WarpStatusKind::PROGRESSING:
+      break;
+  }
+  return "PROGRESSING";
+}
+
+// Print the "Last: ..." line for a non-looping warp.
 static void print_last_instruction_line(const std::optional<InstructionInfo>& last_instruction) {
   if (last_instruction.has_value()) {
     const auto& li = last_instruction.value();
@@ -287,13 +307,9 @@ void print_warp_status_text(const WarpStatusSummary& summary) {
     if (entry.status == WarpStatusKind::LOOPING) {
       loprintf("LOOPING(inactive=%lds, period=%d, repeat=%d) last_seen=%lds ", entry.inactive_secs, entry.loop_period,
                entry.repeat_cnt, entry.last_seen_secs);
-    } else if (entry.status == WarpStatusKind::BARRIER) {
-      loprintf("BARRIER(inactive=%lds) no_loop(period=%d, repeat=%d)\n", entry.inactive_secs, entry.loop_period,
-               entry.repeat_cnt);
-      print_last_instruction_line(entry.last_instruction);
     } else {
-      loprintf("PROGRESSING(inactive=%lds) no_loop(period=%d, repeat=%d)\n", entry.inactive_secs, entry.loop_period,
-               entry.repeat_cnt);
+      loprintf("%s(inactive=%lds) no_loop(period=%d, repeat=%d)\n", status_name(entry.status), entry.inactive_secs,
+               entry.loop_period, entry.repeat_cnt);
       print_last_instruction_line(entry.last_instruction);
     }
 
@@ -371,12 +387,7 @@ void write_warp_status_json(const WarpStatusSummary& summary, const std::string&
     warp_obj["warp_id"] = entry.key.warp_id;
     warp_obj["cta"] = {{"x", entry.key.cta_id_x}, {"y", entry.key.cta_id_y}, {"z", entry.key.cta_id_z}};
 
-    const char* status_str = "PROGRESSING";
-    if (entry.status == WarpStatusKind::LOOPING)
-      status_str = "LOOPING";
-    else if (entry.status == WarpStatusKind::BARRIER)
-      status_str = "BARRIER";
-    warp_obj["status"] = status_str;
+    warp_obj["status"] = status_name(entry.status);
 
     warp_obj["loop"] = {{"period", entry.loop_period}, {"repeat", entry.repeat_cnt}};
     warp_obj["inactive_secs"] = entry.inactive_secs;

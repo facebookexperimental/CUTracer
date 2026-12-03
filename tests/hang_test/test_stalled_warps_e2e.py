@@ -36,7 +36,10 @@ class StalledWarpsE2ETest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.output_dir, ignore_errors=True)
 
     def _run(
-        self, *, instr_categories: str | None = None
+        self,
+        *binary_args: str,
+        instr_categories: str | None = None,
+        no_data_timeout_s: int = 15,
     ) -> tuple[str, dict[str, Any]]:
         """Run the binary under the deadlock check.
 
@@ -54,9 +57,10 @@ class StalledWarpsE2ETest(unittest.TestCase):
             zstd_level=None,
             delay_ns=None,
             kernel_timeout_s=KERNEL_TIMEOUT_S,
+            no_data_timeout_s=no_data_timeout_s,
         )
         result = subprocess.run(
-            [self.binary],
+            [self.binary, *binary_args],
             env=env,
             capture_output=True,
             text=True,
@@ -101,3 +105,17 @@ class StalledWarpsE2ETest(unittest.TestCase):
             {0: "LOOPING", 1: "BARRIER", 2: "BARRIER", 3: "BARRIER"},
         )
         self.assertEqual(snapshot["warp_statistics"]["summary"]["finished_warps"], 4)
+
+    def test_warp_that_stops_sending_records_is_silent(self) -> None:
+        # Warp 1 spins on plain loads, which the sync filter leaves untraced,
+        # while warp 0 keeps sending records.
+        output, snapshot = self._run(
+            "--spin", instr_categories="sync", no_data_timeout_s=5
+        )
+
+        self.assertEqual(
+            self._statuses(snapshot),
+            {0: "LOOPING", 1: "SILENT", 2: "BARRIER", 3: "BARRIER"},
+        )
+        self.assertIn("(looping=1, barrier=2, silent=1)", output)
+        self.assertRegex(output, r"silent=1, progressing=0\) for \d+ ms\.")

@@ -15,7 +15,7 @@
 
 #include "analysis.h"
 
-enum class WarpStatusKind { LOOPING, BARRIER, PROGRESSING };
+enum class WarpStatusKind { LOOPING, BARRIER, SILENT, PROGRESSING };
 
 struct InstructionInfo {
   uint64_t pc = 0;

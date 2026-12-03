@@ -81,12 +81,7 @@ cutracer trace -i reg_trace -a deadlock_detection --channel-records 1 \
 
 - `--channel-records 1` flushes after every record, so the trace holds each
   warp's last instructions, though the very last record can be lost.
-- CUTracer ends a hung run itself and prints a warp report: after 15 seconds
-  without trace data (`--no-data-timeout-s`) when warps block, after
-  `Deadlock sustained for 3 checks` when every active warp is classified
-  `LOOPING` or `BARRIER`, or at `--kernel-timeout-s`, whichever comes first.
-  `--trace-size-limit-mb` caps the trace. The run exits nonzero (241 after
-  SIGTERM, 247 after SIGKILL); that is expected.
+- CUTracer ends a hung run itself and prints a warp report: after 15 seconds without trace data (`--no-data-timeout-s`) when warps block, after `Deadlock sustained for 3 checks` when every active warp is classified `LOOPING`, `BARRIER` or `SILENT`, or at `--kernel-timeout-s`, whichever comes first. `--trace-size-limit-mb` caps the trace; the deadlock check keeps running after it. The run exits nonzero (241 after SIGTERM, 247 after SIGKILL); that is expected.
 - The deadlock check ends a run after three checks about a second apart, so a
   correct kernel whose warps legitimately spin for more than 2 to 3 seconds
   (for example waiting on another rank) is also ended. If the kernel can wait
@@ -136,7 +131,8 @@ The same data is in `<dir>/*_warp_status_summary.ndjson`. `cutracer analyze warp
 |---|---|
 | `BARRIER` | The warp's last instruction is a blocking barrier (`BAR.SYNC.DEFER_BLOCKING`) |
 | `LOOPING` | The warp repeats a short instruction sequence, typically a spin wait on an mbarrier or a flag |
-| `PROGRESSING` | Neither; check the last instructions. A slow spin loop (for example around an atomic) can show here instead of `LOOPING` |
+| `SILENT` | The warp has sent no record for `--no-data-timeout-s` (15 s by default) while the kernel still runs: it waits where the check cannot see, for example at a cluster barrier (`UCGABAR_WAIT`) or in a loop of instructions that `--instr-categories` leaves untraced |
+| `PROGRESSING` | None of these; check the last instructions. A slow spin loop (for example around an atomic) can show here instead of `LOOPING` |
 | never executed | No record of the warp. In a hang, warps that never started are expected: the stuck resident CTAs keep the rest from launching, whatever the cause. It is an oversubscribed grid only when the resident CTAs wait for something that unstarted CTAs must do (for example a counter every CTA increments); first find what they wait for |
 
 ## 3. Read each active warp's last instructions

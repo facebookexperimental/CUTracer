@@ -103,7 +103,7 @@ cutracer trace -a deadlock_detection --channel-records 1 -k my_kernel -o hang --
 cutracer analyze warp-summary hang/<trace>.ndjson
 ```
 
-`-a deadlock_detection` turns on `reg_trace`, classifies each warp as `BARRIER`, `LOOPING` or `PROGRESSING`, prints a warp report and ends a hung run with SIGTERM, then SIGKILL (exit status 241 or 247). `--channel-records 1` flushes every record, so the trace reaches the moment of the hang. Without this analysis, `--no-data-timeout-s` (default 15 s) still ends a run whose kernels stop sending records, and `--kernel-timeout-s` ends a kernel that runs too long; `0` turns either off.
+`-a deadlock_detection` turns on `reg_trace`, classifies each warp as `BARRIER`, `LOOPING`, `SILENT` (no record for `--no-data-timeout-s`) or `PROGRESSING`, prints a warp report and ends a hung run with SIGTERM, then SIGKILL (exit status 241 or 247). `--channel-records 1` flushes every record, so the trace reaches the moment of the hang. Without this analysis, `--no-data-timeout-s` (default 15 s) still ends a run whose kernels stop sending records, and `--kernel-timeout-s` ends a kernel that runs too long; `0` turns either off.
 
 With the defaults the check ends a run after 3 checks about 1 s apart in which no warp made progress, so a correct kernel whose warps spin longer, for example while waiting on another rank, is ended too. Raise `--hang-min-stall-s` above the longest such wait, and `--no-data-timeout-s` with it if warps can block without spinning.
 
