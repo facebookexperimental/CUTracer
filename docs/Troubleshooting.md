@@ -30,7 +30,7 @@
 - `FATAL: ... is not writable` → Check directory permissions (`chmod`)
 
 ## Instruction category filter not working 🏷️
-- `WARNING: CUTRACER_INSTR_CATEGORIES set but no valid categories found` → Valid values: `mma`, `tma`, `sync` (case-insensitive)
+- `WARNING: CUTRACER_INSTR_CATEGORIES set but no valid categories found` → Valid values: `mma`, `tma`, `sync`, `mem`, `async`, `ctrl`, `fence`, `race` (case-insensitive, comma-separated)
 - Ensure the target kernel actually contains instructions in the expected categories
 
 ## Trace format issues 📄

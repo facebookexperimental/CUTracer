@@ -336,15 +336,15 @@
       "type": ["array", "null"],
       "items": {
         "type": "string",
-        "enum": ["mma", "tma", "sync"]
+        "enum": ["mma", "tma", "sync", "mem", "async", "ctrl", "fence"]
       },
-      "description": "Effective instruction-category filter (post init_instr_categories). null when CUTRACER_INSTR_CATEGORIES is unset -> no filter (all categories instrumented); otherwise an array of lowercase tokens matching the env-var convention. Optional for backward compat. ProxyFenceDetector and similar broad-coverage detectors require null."
+      "description": "Effective instruction-category filter (post init_instr_categories). null when CUTRACER_INSTR_CATEGORIES is unset -> no filter (all categories instrumented); otherwise an array of lowercase tokens matching the env-var convention. It narrows every per-instruction record mode (opcode_only, reg_trace, mem_addr_trace, mem_value_trace, tma_trace). Optional for backward compat. ProxyFenceDetector and similar broad-coverage detectors require null."
     },
     "trace_instr_categories": {
       "type": ["array", "null"],
       "items": {
         "type": "string",
-        "enum": ["mma", "tma", "sync"]
+        "enum": ["mma", "tma", "sync", "mem", "async", "ctrl", "fence"]
       },
       "uniqueItems": true,
       "description": "Targeted trace instruction-category filter, or null when all categories are captured"

@@ -911,9 +911,12 @@ _CUTRACER_OPTIONS = [
     click.option(
         "--instr-categories",
         default=None,
-        help="Instruction category filters: mma, tma, sync. With -a "
-        "deadlock_detection, EXIT is traced too, so the check can retire "
-        "warps that exit",
+        help=(
+            "Instruction category filters: mma, tma, sync, mem, async, ctrl, "
+            "fence, or race (all of them: the instructions a race analysis "
+            "reads). With -a deadlock_detection, EXIT is traced too, so the "
+            "check can retire warps that exit"
+        ),
     ),
     click.option(
         "--trace-format",

@@ -79,10 +79,19 @@ Unrecognized string names or out-of-range numeric values cause a fatal error.
 |----------|---------------------------|-------------|
 | `mma` | HGMMA, UTCHMMA, UTCIMMA, UTCQMMA, UTCOMMA | Matrix Multiply-Accumulate |
 | `tma` | UTMALDG, UTMASTG, UTMAREDG | Tensor Memory Access |
-| `sync` | WARPGROUP.DEPBAR, SYNCS.\*, BAR.SYNC, BAR.ARV, DEPBAR.\* | Synchronization |
+| `sync` | WARPGROUP.DEPBAR, SYNCS.\*, BAR.SYNC, BAR.ARV, BAR.RED, DEPBAR.\*, UCGABAR_ARV, UCGABAR_WAIT, ACQBULK, PREEXIT | Synchronization, including cluster barriers and grid-dependency control |
+| `mem` | LD, ST, LDS, STS, LDG, STG, LDSM, STSM, ATOM\*, RED, REDG, REDAS, LDGSTS, STAS, LDTM, STTM, surface accesses | Data accesses to shared, global, distributed shared and tensor memory (not local or constant memory) |
+| `async` | UBLKCP, UBLKRED, UBLKPF, UTMACMDFLUSH, UTMACCTL, UTMAPF, LDGDEPBAR, ARRIVES, UTCBAR, UTCATOMSWS, UVIRTCOUNT, UTCCP, UTCSHIFT, UGETNEXTWORKID | Asynchronous copies, their groups, tensor-memory management and other asynchronous operations |
+| `ctrl` | BSSY, BSYNC, WARPSYNC, EXIT, BRA, BRX, JMP, JMX, CALL, RET, BREAK, KILL | Control flow and warp convergence |
+| `fence` | MEMBAR, FENCE, ERRBAR, CGAERRBAR, CCTL, CCTLL | Memory ordering: fences, cache invalidations and error barriers |
+| `race` | all of the above | Every instruction a race analysis reads, without the arithmetic in between |
 
 - Case-insensitive
 - Empty or unset means all instructions are instrumented (no filtering)
+- The filter narrows every per-instruction mode alike: an instruction outside the named categories gets no `opcode_only`, `reg_trace`, `mem_addr_trace`, `mem_value_trace` or `tma_trace` record, so a `fence` capture holds no `LDG`/`STG` addresses. The one exception is `EXIT` under `deadlock_detection`, below. Delay injection (`random_delay`) and the exit-quarantine hooks ignore the filter
+- Local and constant memory accesses (`LDL`, `STL`, `LDC`) belong to no category, so a filtered capture, the `race` profile included, records none of them
+- `mma`, `tma` and `sync` match SASS substrings (the cluster-barrier and grid-dependency `sync` instructions, and `mem`, `async`, `ctrl` and `fence`, match the whole base mnemonic: the opcode without its guard predicate and modifiers)
+- The value is a comma-separated list of whole names; anything else is ignored with a WARNING
 - Setting the variable with no valid category names prints a WARNING
 - With `CUTRACER_ANALYSIS=deadlock_detection`, `EXIT` is instrumented whatever the categories (here and in `CUTRACER_TRACE_INSTR_CATEGORIES`): the deadlock check needs it to retire warps that exit
 
@@ -108,7 +117,7 @@ These variables narrow a trace capture to one kernel, one launch, some warps or 
 | `CUTRACER_TRACE_LAUNCH_ID` | uint64 | unset (all launches) | Write `reg_trace`, `mem_addr_trace` and `mem_value_trace` records only for the launch with this `kernel_launch_id` |
 | `CUTRACER_TRACE_WARP_MASK` | uint32 (hex or decimal) | `0` (all warps) | Write those records only for the CTA-local warps whose bits are set, e.g. `0xF` for warps 0–3 |
 | `CUTRACER_TRACE_PC_OFFSETS` | string (comma-separated, hex or decimal) | `""` (all instructions) | Instrument only the instructions at these function-relative SASS PC offsets, at most 32. An invalid token or more than 32 offsets disables trace records |
-| `CUTRACER_TRACE_INSTR_CATEGORIES` | string (comma-separated) | `""` (all instructions) | Instrument only instructions of these categories (`mma`, `tma`, `sync`), on top of `CUTRACER_INSTR_CATEGORIES` |
+| `CUTRACER_TRACE_INSTR_CATEGORIES` | string (comma-separated) | `""` (all instructions) | Instrument only instructions of these categories (the names of `CUTRACER_INSTR_CATEGORIES`), on top of `CUTRACER_INSTR_CATEGORIES` |
 
 Random-delay targeting has its own variables (`CUTRACER_DELAY_WARPGROUP_ID`, `CUTRACER_DELAY_WARP_MASK`); these selectors do not change where delays are injected.
 

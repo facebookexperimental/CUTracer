@@ -900,8 +900,14 @@ bool instrument_function_if_needed(CUcontext ctx, CUfunction func) {
       int mref_idx = 0;
       int opcode_id = static_cast<int>(opcode_base + instr->getIdx());
       const bool exit_for_deadlock_check = is_exit_for_deadlock_check(instr);
+      // The targeted selectors and --instr-categories narrow every
+      // per-instruction record alike, addresses and values included; delay
+      // injection and the EXIT hooks are chosen separately. With
+      // -a deadlock_detection an EXIT is traced whatever the category
+      // filters say.
       const bool trace_instruction_selected =
-          (exit_for_deadlock_check || should_instrument_instr_by_trace_category(instr)) &&
+          (exit_for_deadlock_check ||
+           (should_instrument_instr_by_trace_category(instr) && should_instrument_instr_by_category(instr))) &&
           should_instrument_trace_pc(instr->getOffset());
       sass_by_opcode[opcode_id] = std::string(instr->getSass());
       if (const auto mem_info = instr_mem_info(instr)) {
@@ -1031,7 +1037,7 @@ bool instrument_function_if_needed(CUcontext ctx, CUfunction func) {
       }
 
       // Choose instrumentation based on enabled types (only if this instruction passes category filter)
-      if (trace_instruction_selected && (exit_for_deadlock_check || should_instrument_instr_by_category(instr))) {
+      if (trace_instruction_selected) {
         if (is_instrument_type_enabled(InstrumentType::OPCODE_ONLY)) {
           // Lightweight instrumentation for instruction histogram analysis.
           // This sends minimal data (opcode_id, warp_id) to the CPU, reducing
@@ -1150,11 +1156,12 @@ bool instrument_function_if_needed(CUcontext ctx, CUfunction func) {
       if (strstr(sass_cstr, "CS2R") && strstr(sass_cstr, "SR_CLOCKLO")) {
         clock_ids.insert(it_sass->first);
       }
-      // Simple substring detection for EXIT mnemonic (predication handled by extract on host side)
-      if (strstr(sass_cstr, "EXIT")) {
+      // EXIT by mnemonic, so PREEXIT does not count (predication handled by
+      // extract on host side)
+      if (sass_base_mnemonic(sass_cstr) == "EXIT") {
         exit_ids.insert(it_sass->first);
       }
-      // Detect instruction category and log if matched
+      // Detect instruction category, count it, and log it when verbose
       InstrCategory category = detect_instr_category(sass_cstr);
       if (category != InstrCategory::NONE) {
         ++category_counts[category];
@@ -1505,22 +1512,13 @@ static nlohmann::json build_kernel_metadata_json(const KernelFuncMetadata& meta,
   if (enabled_instr_categories.empty()) {
     md["instr_categories"] = nullptr;
   } else {
-    nlohmann::json cats = nlohmann::json::array();
-    if (enabled_instr_categories.count(InstrCategory::MMA)) cats.push_back("mma");
-    if (enabled_instr_categories.count(InstrCategory::TMA)) cats.push_back("tma");
-    if (enabled_instr_categories.count(InstrCategory::SYNC)) cats.push_back("sync");
-    md["instr_categories"] = cats;
+    md["instr_categories"] = instr_category_filter_names(enabled_instr_categories);
   }
 
   if (!has_trace_category_filter_enabled()) {
     md["trace_instr_categories"] = nullptr;
   } else {
-    nlohmann::json cats = nlohmann::json::array();
-    const auto& trace_categories = trace_instr_categories();
-    if (trace_categories.count(InstrCategory::MMA)) cats.push_back("mma");
-    if (trace_categories.count(InstrCategory::TMA)) cats.push_back("tma");
-    if (trace_categories.count(InstrCategory::SYNC)) cats.push_back("sync");
-    md["trace_instr_categories"] = cats;
+    md["trace_instr_categories"] = instr_category_filter_names(trace_instr_categories());
   }
 
   const uint64_t selected_launch_id = trace_launch_id();

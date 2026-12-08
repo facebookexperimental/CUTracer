@@ -40,11 +40,16 @@ All message structs share a common `message_header_t` with a `type` field that i
 | `NONE` | No category / unknown instruction |
 | `MMA` | Matrix Multiply-Accumulate (HGMMA, UTCHMMA, UTCIMMA, UTCQMMA, UTCOMMA) |
 | `TMA` | Tensor Memory Access (UTMALDG, UTMASTG, UTMAREDG) |
-| `SYNC` | Synchronization (WARPGROUP.DEPBAR) |
+| `SYNC` | Synchronization (WARPGROUP.DEPBAR, SYNCS.\*, BAR.SYNC, BAR.ARV, BAR.RED, DEPBAR.\*, cluster barriers, grid-dependency control) |
+| `MEM` | Data accesses to shared, global, distributed shared and tensor memory |
+| `ASYNC` | Asynchronous copies, their groups and tensor-memory management |
+| `CTRL` | Control flow and warp convergence |
+| `FENCE` | Memory ordering: fences, cache invalidations and error barriers |
 
 ### Category Functions
 
-- `detect_instr_category(sass)` → `InstrCategory`: detects category from SASS string via substring matching against `INSTR_CATEGORY_PATTERNS`.
+- `detect_instr_category(sass)` → `InstrCategory`: detects category from SASS string via substring matching against `INSTR_CATEGORY_PATTERNS`, then by base mnemonic (`sass_base_mnemonic`) against `INSTR_MNEMONIC_CATEGORIES`.
+- `parse_instr_categories(filter, invalid)` → `unordered_set<InstrCategory>`: parses a comma-separated filter; `race` selects every category.
 - `is_instr_category(sass, category)` → `bool`: checks if a SASS instruction belongs to a specific category.
 - `should_instrument_category(category)` → `bool`: checks against `CUTRACER_INSTR_CATEGORIES` env filter. Returns `true` if no filter is set (all categories pass) or if the category is explicitly enabled.
 - `has_category_filter_enabled()` → `bool`: returns `true` if `CUTRACER_INSTR_CATEGORIES` was set to a non-empty value.

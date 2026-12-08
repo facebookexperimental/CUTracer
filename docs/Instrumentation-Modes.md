@@ -56,4 +56,4 @@
 ## Notes 📝
 - When an analysis auto-enables a mode, you do not need to repeat it in `CUTRACER_INSTRUMENT`.
 - Enabling additional modes increases overhead and output volume; prefer the minimal set that satisfies your analysis.
-- Use `CUTRACER_INSTR_CATEGORIES` to further narrow instrumentation to specific instruction categories (MMA, TMA, SYNC). See [Configuration](Configuration.md#instruction-category-filtering).
+- Use `CUTRACER_INSTR_CATEGORIES` to further narrow instrumentation to specific instruction categories (MMA, TMA, SYNC, MEM, ASYNC, CTRL, FENCE, or `race` for all of them). It narrows every mode above but `random_delay`, the memory modes included. See [Configuration](Configuration.md#instruction-category-filtering).

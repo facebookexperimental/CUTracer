@@ -26,7 +26,18 @@ import json
 import math
 import re
 from enum import Enum
-from typing import Any, Dict, List, Optional, TextIO, Tuple, Type, TypeVar, Union
+from typing import (
+    Any,
+    Dict,
+    Iterable,
+    List,
+    Optional,
+    TextIO,
+    Tuple,
+    Type,
+    TypeVar,
+    Union,
+)
 
 from cutracer.stress.retention import MAX_REJECTED_CONFIGS
 
@@ -1282,9 +1293,35 @@ class StressOptions:
 
 
 class TraceInstructionCategory(str, Enum):
+    """An instruction category a follow-up trace can keep: the tracer's
+    category names, in the order it writes them to
+    ``kernel_metadata.trace_instr_categories``."""
+
     MMA = "mma"
     TMA = "tma"
     SYNC = "sync"
+    MEM = "mem"
+    ASYNC = "async"
+    CTRL = "ctrl"
+    FENCE = "fence"
+
+
+# The tracer's name for every category at once: the race capture profile.
+RACE_TRACE_INSTRUCTION_CATEGORIES = "race"
+
+
+def _trace_instruction_categories(
+    values: Iterable[object],
+) -> List[TraceInstructionCategory]:
+    """Allowlisted categories in request order without repeats, ``race``
+    expanded to every category as the tracer expands it."""
+    categories: List[TraceInstructionCategory] = []
+    for value in values:
+        if value == RACE_TRACE_INSTRUCTION_CATEGORIES:
+            categories.extend(TraceInstructionCategory)
+        else:
+            categories.append(TraceInstructionCategory(value))
+    return list(dict.fromkeys(categories))
 
 
 class TraceConfigSource(str, Enum):
@@ -1342,7 +1379,9 @@ class TraceSelector:
         self.pc_offsets = list(dict.fromkeys(_pc_offset(pc) for pc in self.pc_offsets))
         if len(self.pc_offsets) > 32:
             raise ValueError("trace selector accepts at most 32 PC offsets")
-        self.instruction_categories = list(dict.fromkeys(self.instruction_categories))
+        self.instruction_categories = _trace_instruction_categories(
+            self.instruction_categories
+        )
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -1372,10 +1411,9 @@ class TraceSelector:
             warp_id=None if warp_id is None else int(warp_id),
             warpgroup_id=None if warpgroup_id is None else int(warpgroup_id),
             pc_offsets=[str(pc) for pc in d.get("pc_offsets", [])],
-            instruction_categories=[
-                TraceInstructionCategory(category)
-                for category in d.get("instruction_categories", [])
-            ],
+            instruction_categories=_trace_instruction_categories(
+                d.get("instruction_categories", [])
+            ),
             config_source=(
                 None if config_source is None else TraceConfigSource(config_source)
             ),

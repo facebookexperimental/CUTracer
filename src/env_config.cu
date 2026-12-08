@@ -752,7 +752,8 @@ bool is_analysis_type_enabled(AnalysisType type) {
  * If empty, no category filtering is applied (all instructions are instrumented).
  * If set, only instructions matching the specified categories are instrumented.
  *
- * @param categories_str Comma-separated category names (e.g., "mma,tma,sync")
+ * @param categories_str Comma-separated category names (e.g., "mma,tma,sync"),
+ * or "race" for every category a race analysis needs
  */
 void init_instr_categories(const std::string& categories_str) {
   enabled_instr_categories.clear();
@@ -763,31 +764,18 @@ void init_instr_categories(const std::string& categories_str) {
   }
 
   loprintf("Using instruction category filters: %s\n", categories_str.c_str());
-
-  // Parse comma-separated values (case-insensitive)
-  std::string str = categories_str;
-
-  // Convert to lowercase for case-insensitive matching
-  for (char& c : str) {
-    c = std::tolower(c);
+  std::vector<std::string> invalid;
+  enabled_instr_categories = parse_instr_categories(categories_str, &invalid);
+  for (const auto& token : invalid) {
+    loprintf("WARNING: Ignoring invalid CUTRACER_INSTR_CATEGORIES token '%s'.\n", token.c_str());
   }
-
-  if (str.find("mma") != std::string::npos) {
-    enabled_instr_categories.insert(InstrCategory::MMA);
-    loprintf("  - Enabled category: MMA (UTCMMA, HMMA, etc.)\n");
-  }
-  if (str.find("tma") != std::string::npos) {
-    enabled_instr_categories.insert(InstrCategory::TMA);
-    loprintf("  - Enabled category: TMA (UTMALDG, UTMASTG, etc.)\n");
-  }
-  if (str.find("sync") != std::string::npos) {
-    enabled_instr_categories.insert(InstrCategory::SYNC);
-    loprintf("  - Enabled category: SYNC (WARPGROUP.DEPBAR, etc.)\n");
+  for (const auto& name : instr_category_filter_names(enabled_instr_categories)) {
+    loprintf("  - Enabled category: %s\n", name.c_str());
   }
 
   if (enabled_instr_categories.empty()) {
     loprintf("WARNING: CUTRACER_INSTR_CATEGORIES set but no valid categories found.\n");
-    loprintf("         Valid categories: mma, tma, sync\n");
+    loprintf("         Valid categories: mma, tma, sync, mem, async, ctrl, fence, race\n");
   }
 }
 
@@ -797,21 +785,10 @@ void init_trace_instr_categories(const std::string& categories_str) {
   trace_instr_category_filter_requested = !categories_str.empty();
   if (categories_str.empty()) return;
 
-  std::istringstream stream(categories_str);
-  std::string token;
-  while (std::getline(stream, token, ',')) {
-    while (!token.empty() && std::isspace(static_cast<unsigned char>(token.front()))) token.erase(0, 1);
-    while (!token.empty() && std::isspace(static_cast<unsigned char>(token.back()))) token.pop_back();
-    for (char& c : token) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    if (token == "mma") {
-      categories.insert(InstrCategory::MMA);
-    } else if (token == "tma") {
-      categories.insert(InstrCategory::TMA);
-    } else if (token == "sync") {
-      categories.insert(InstrCategory::SYNC);
-    } else if (!token.empty()) {
-      loprintf("WARNING: Ignoring invalid CUTRACER_TRACE_INSTR_CATEGORIES token '%s'.\n", token.c_str());
-    }
+  std::vector<std::string> invalid;
+  categories = parse_instr_categories(categories_str, &invalid);
+  for (const auto& token : invalid) {
+    loprintf("WARNING: Ignoring invalid CUTRACER_TRACE_INSTR_CATEGORIES token '%s'.\n", token.c_str());
   }
   if (categories.empty()) {
     loprintf("WARNING: CUTRACER_TRACE_INSTR_CATEGORIES has no valid categories; targeted trace will be empty.\n");
@@ -1239,13 +1216,15 @@ void init_config_from_env() {
 
   // Parse instruction category filters (optional)
   std::string instr_categories_str;
-  get_var_str(instr_categories_str, "CUTRACER_INSTR_CATEGORIES", "",
-              "Instruction categories to instrument (mma,tma,sync). Empty = all instructions");
+  get_var_str(
+      instr_categories_str, "CUTRACER_INSTR_CATEGORIES", "",
+      "Instruction categories to instrument (mma,tma,sync,mem,async,ctrl,fence or race). Empty = all instructions");
   init_instr_categories(instr_categories_str);
 
   std::string trace_instr_categories_str;
-  get_var_str(trace_instr_categories_str, "CUTRACER_TRACE_INSTR_CATEGORIES", "",
-              "Service-targeted instruction categories (mma,tma,sync). Empty = all instructions");
+  get_var_str(
+      trace_instr_categories_str, "CUTRACER_TRACE_INSTR_CATEGORIES", "",
+      "Service-targeted instruction categories (mma,tma,sync,mem,async,ctrl,fence or race). Empty = all instructions");
   init_trace_instr_categories(trace_instr_categories_str);
 
   // Targeted trace selectors. These filter trace records only; random-delay
