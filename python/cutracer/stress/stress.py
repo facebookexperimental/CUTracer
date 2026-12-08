@@ -2571,6 +2571,7 @@ def _run_attempt(
         assert binaries is not None
         for name, checksum in outcome.unnamed_binaries:
             binaries.setdefault(name, {}).setdefault(checksum, None)
+    # pyrefly: ignore [unbound-name]
     return dataclasses.replace(outcome, log="\n".join(logs), hangs=hangs)
 
 
