@@ -26,6 +26,7 @@
 #include "cuda.h"
 #include "env_config.h"
 #include "instrument.h"
+#include "instrument_metadata.h"
 #include "log.h"
 #include "plan_runtime.h"
 #include "trace_writer.h"
@@ -119,13 +120,20 @@ static inline bool matches_barrier_defer_blocking(const std::string& mnemonic) {
   return false;
 }
 
+// SASS of the instruction a record of a launch of `root` names: a root
+// instruction, or a device function's for an id in that function's range.
+// Callers hold instr_tables_mutex.
+static std::string record_sass(CTXstate* ctx_state, CUfunction root, int opcode_id) {
+  const auto table = ctx_state->id_to_sass_map.find(ctx_state->function_for_opcode(root, opcode_id));
+  if (table == ctx_state->id_to_sass_map.end()) return {};
+  const auto sass = table->second.find(opcode_id);
+  return sass == table->second.end() ? std::string() : sass->second;
+}
+
 static bool is_barrier_defer_blocking_for_opcode(CTXstate* ctx_state, CUfunction func, int opcode_id) {
   if (!ctx_state) return false;
-  if (!ctx_state->id_to_sass_map.count(func)) return false;
-  const std::map<int, std::string>& sass_map = ctx_state->id_to_sass_map[func];
-  std::map<int, std::string>::const_iterator it = sass_map.find(opcode_id);
-  if (it == sass_map.end()) return false;
-  const std::string& sass_line = it->second;
+  const std::string sass_line = record_sass(ctx_state, func, opcode_id);
+  if (sass_line.empty()) return false;
   std::string mnemonic = extract_instruction_name(sass_line);
   return matches_barrier_defer_blocking(mnemonic);
 }
@@ -210,8 +218,9 @@ void process_instruction_histogram(const opcode_only_t* ri, CTXstate* ctx_state,
     return;  // Unknown kernel, skip histogram processing
   }
 
-  CUfunction current_func = launch_state.func;
   std::shared_lock<std::shared_mutex> tables(ctx_state->instr_tables_mutex);
+  // The root's tables, or a device function's for an id in its range.
+  CUfunction current_func = ctx_state->function_for_opcode(launch_state.func, ri->opcode_id);
 
   // Get clock opcode IDs for this function, which mark region boundaries.
   const std::unordered_set<int>* clock_opcode_ids = nullptr;
@@ -1114,10 +1123,11 @@ void* recv_thread_fun(void* args) {
             }
             ctx_state->last_is_defer_blocking_by_warp[key] = is_barrier_defer;
 
-            // Mark EXIT candidate if this opcode_id is an EXIT for the current function
-            if (launch_state.func != nullptr) {
-              if (ctx_state->exit_opcode_ids.count(launch_state.func) &&
-                  ctx_state->exit_opcode_ids[launch_state.func].count(ri->opcode_id)) {
+            // Mark EXIT candidate if this opcode_id is an EXIT of the function it names
+            const CUfunction exit_func = ctx_state->function_for_opcode(launch_state.func, ri->opcode_id);
+            if (exit_func != nullptr) {
+              if (ctx_state->exit_opcode_ids.count(exit_func) &&
+                  ctx_state->exit_opcode_ids[exit_func].count(ri->opcode_id)) {
                 if (!ctx_state->exit_candidate_since_by_warp.count(key)) {
                   ctx_state->exit_candidate_since_by_warp[key] = time(nullptr);
                 }
@@ -1128,14 +1138,12 @@ void* recv_thread_fun(void* args) {
           std::string sass_str_cpp;
           const RegIndices* reg_indices_ptr = nullptr;
           if (has_launch_state) {
-            if (ctx_state->id_to_sass_map.count(launch_state.func) &&
-                ctx_state->id_to_sass_map[launch_state.func].count(ri->opcode_id)) {
-              sass_str_cpp = ctx_state->id_to_sass_map[launch_state.func][ri->opcode_id];
-            }
+            sass_str_cpp = record_sass(ctx_state, launch_state.func, ri->opcode_id);
             // Lookup register indices (static data from instrumentation time)
-            if (ctx_state->id_to_reg_indices_map.count(launch_state.func) &&
-                ctx_state->id_to_reg_indices_map[launch_state.func].count(ri->opcode_id)) {
-              reg_indices_ptr = &ctx_state->id_to_reg_indices_map[launch_state.func][ri->opcode_id];
+            const CUfunction record_func = ctx_state->function_for_opcode(launch_state.func, ri->opcode_id);
+            if (ctx_state->id_to_reg_indices_map.count(record_func) &&
+                ctx_state->id_to_reg_indices_map[record_func].count(ri->opcode_id)) {
+              reg_indices_ptr = &ctx_state->id_to_reg_indices_map[record_func][ri->opcode_id];
             }
           }
           // reg_indices_ptr stays valid: a published table is only erased
@@ -1175,10 +1183,7 @@ void* recv_thread_fun(void* args) {
           KernelLaunchStateSnapshot launch_state;
           if (copy_kernel_launch_state(oi->kernel_launch_id, launch_state)) {
             std::shared_lock<std::shared_mutex> tables(ctx_state->instr_tables_mutex);
-            if (ctx_state->id_to_sass_map.count(launch_state.func) &&
-                ctx_state->id_to_sass_map[launch_state.func].count(oi->opcode_id)) {
-              sass_str_cpp = ctx_state->id_to_sass_map[launch_state.func][oi->opcode_id];
-            }
+            sass_str_cpp = record_sass(ctx_state, launch_state.func, oi->opcode_id);
           }
 
           // Unified TraceWriter output (per-launch files)
@@ -1205,10 +1210,7 @@ void* recv_thread_fun(void* args) {
           KernelLaunchStateSnapshot launch_state;
           if (copy_kernel_launch_state(mem->kernel_launch_id, launch_state)) {
             std::shared_lock<std::shared_mutex> tables(ctx_state->instr_tables_mutex);
-            if (ctx_state->id_to_sass_map.count(launch_state.func) &&
-                ctx_state->id_to_sass_map[launch_state.func].count(mem->opcode_id)) {
-              sass_str_cpp = ctx_state->id_to_sass_map[launch_state.func][mem->opcode_id];
-            }
+            sass_str_cpp = record_sass(ctx_state, launch_state.func, mem->opcode_id);
           }
 
           // Unified TraceWriter output (per-launch files)
@@ -1221,6 +1223,8 @@ void* recv_thread_fun(void* args) {
               uint64_t trace_idx = index_it->second++;
               uint64_t timestamp = get_timestamp_ns();
               auto record = TraceRecord::create_mem_trace(ctx, sass_str_cpp, trace_idx, timestamp, mem);
+              static const char* const kMemAddrIpoint = record_ipoint_label(InstrumentType::MEM_ADDR_TRACE);
+              record.addr_ipoint = kMemAddrIpoint;
               it->second->write_trace(record);
             }
           }
@@ -1235,10 +1239,7 @@ void* recv_thread_fun(void* args) {
           KernelLaunchStateSnapshot launch_state;
           if (copy_kernel_launch_state(mem_value->kernel_launch_id, launch_state)) {
             std::shared_lock<std::shared_mutex> tables(ctx_state->instr_tables_mutex);
-            if (ctx_state->id_to_sass_map.count(launch_state.func) &&
-                ctx_state->id_to_sass_map[launch_state.func].count(mem_value->opcode_id)) {
-              sass_str_cpp = ctx_state->id_to_sass_map[launch_state.func][mem_value->opcode_id];
-            }
+            sass_str_cpp = record_sass(ctx_state, launch_state.func, mem_value->opcode_id);
           }
 
           // Unified TraceWriter output (per-launch files)
@@ -1251,6 +1252,8 @@ void* recv_thread_fun(void* args) {
               uint64_t trace_idx = index_it->second++;
               uint64_t timestamp = get_timestamp_ns();
               auto record = TraceRecord::create_mem_value_trace(ctx, sass_str_cpp, trace_idx, timestamp, mem_value);
+              static const char* const kMemValueIpoint = record_ipoint_label(InstrumentType::MEM_VALUE_TRACE);
+              record.addr_ipoint = kMemValueIpoint;
               it->second->write_trace(record);
             }
           }
@@ -1271,10 +1274,7 @@ void* recv_thread_fun(void* args) {
           KernelLaunchStateSnapshot launch_state;
           if (copy_kernel_launch_state(tma->kernel_launch_id, launch_state)) {
             std::shared_lock<std::shared_mutex> tables(ctx_state->instr_tables_mutex);
-            if (ctx_state->id_to_sass_map.count(launch_state.func) &&
-                ctx_state->id_to_sass_map[launch_state.func].count(tma->opcode_id)) {
-              sass_str_cpp = ctx_state->id_to_sass_map[launch_state.func][tma->opcode_id];
-            }
+            sass_str_cpp = record_sass(ctx_state, launch_state.func, tma->opcode_id);
           }
 
           // Extract the FULL opcode (e.g. "UTMALDG.2D") from the SASS string.

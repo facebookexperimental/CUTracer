@@ -146,7 +146,7 @@ void rj_mem_addr(JW& w, const TraceRecord& rec, const mem_addr_access_t* m) {
   w.Key("grid_launch_id");
   w.Uint64(m->kernel_launch_id);
   w.Key("ipoint");
-  w.String("B");
+  w.String(rec.addr_ipoint != nullptr ? rec.addr_ipoint : "B");
   w.Key("opcode_id");
   w.Int(m->opcode_id);
   rj_key_hex(w, "pc", m->pc);
@@ -204,7 +204,7 @@ void rj_mem_value(JW& w, const TraceRecord& rec, const mem_value_access_t* m) {
   w.Key("grid_launch_id");
   w.Uint64(m->kernel_launch_id);
   w.Key("ipoint");
-  w.String("A");
+  w.String(rec.addr_ipoint != nullptr ? rec.addr_ipoint : "A");
   w.Key("is_load");
   w.Bool(m->is_load == 1);
   w.Key("mem_space");

@@ -17,6 +17,7 @@ from typing import Any, Callable, Iterator, Optional, Union
 
 from cutracer.types import TraceRecord
 from cutracer.validation.compression import detect_compression, open_trace_file
+from cutracer.validation.instruction_table import instruction_sass
 from tritonparse._json_compat import JSONDecodeError, loads
 
 
@@ -263,11 +264,13 @@ class TraceReader(TraceReaderBase):
         """
         Iterate over all trace records in the file.
 
-        If the file contains a kernel_metadata record with an "instructions"
-        table, the SASS string is injected into each subsequent record via
-        opcode_id lookup, so downstream consumers always see a "sass" field
-        regardless of whether it was stored inline (legacy) or in the
-        instruction table (new format).
+        If the file contains a kernel_metadata record, the SASS string is
+        injected into each subsequent record via opcode_id lookup in its
+        instruction tables (the launch root's "instructions" and each
+        "device_functions" entry's), so downstream consumers see a "sass"
+        field whether it was stored inline (legacy) or in a table (new
+        format). An inline "sass" wins; a record whose id no table holds gets
+        none.
 
         Completion records are retained in `capture_completion` and counted
         separately, without yielding them as instructions. This property is
@@ -305,12 +308,9 @@ class TraceReader(TraceReaderBase):
                     self.capture_completion_count += 1
                     continue
 
-                # Cache instruction table from kernel_metadata
+                # Cache the instruction tables from kernel_metadata
                 if record_type == "kernel_metadata":
-                    instructions = record.get("instructions", {})
-                    for opcode_id, info in instructions.items():
-                        if isinstance(info, dict) and "sass" in info:
-                            sass_table[opcode_id] = info["sass"]
+                    sass_table.update(instruction_sass(record))
 
                 # Cache callstack definitions (don't yield — metadata only)
                 if record_type == "callstack_def":

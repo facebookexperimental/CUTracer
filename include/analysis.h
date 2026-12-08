@@ -24,8 +24,10 @@
 
 #include "capture_completion.h"
 #include "common.h"
+#include "device_function_opcodes.h"
 #include "hang_check_policy.h"
 #include "instr_category.h"
+#include "instr_mem_info.h"
 #include "kernel_types.h"
 #include "launch_code_state.h"
 #include "launch_drain_worker.h"
@@ -248,9 +250,24 @@ struct CTXstate {
   std::unordered_map<CUfunction, std::map<int, std::vector<uint8_t>>> id_to_sass_binary_map;
   // Per-function register indices mapping (static data, collected at instrumentation time)
   std::unordered_map<CUfunction, std::map<int, RegIndices>> id_to_reg_indices_map;
+  // Per-function memory attributes of memory instructions (static, from the
+  // Instr API at instrumentation time)
+  std::unordered_map<CUfunction, std::map<int, cutracer::InstrMemInfo>> id_to_mem_info_map;
   std::unordered_map<CUfunction, std::unordered_set<int>> clock_opcode_ids;
   // Per-function EXIT opcode ids (statically identified at instrumentation time)
   std::unordered_map<CUfunction, std::unordered_set<int>> exit_opcode_ids;
+  // The opcode-id range of each instrumented device function and the device
+  // functions each launch root calls (see device_function_opcodes.h), for
+  // kernel_metadata.device_functions. Retired with their module.
+  cutracer::DeviceFunctionOpcodes<CUfunction> device_function_opcodes;
+
+  // The function whose tables describe `opcode_id` in a launch of `root`: the
+  // root itself, or the device function whose range holds it (nullptr when
+  // none does). Callers hold instr_tables_mutex.
+  CUfunction function_for_opcode(CUfunction root, int opcode_id) const {
+    if (!cutracer::is_device_function_opcode(opcode_id)) return root;
+    return device_function_opcodes.function_of(static_cast<uint32_t>(opcode_id)).value_or(nullptr);
+  }
 
   /* State for Deadlock/Hang Detection */
   std::map<WarpKey, WarpLoopState> loop_states;

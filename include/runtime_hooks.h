@@ -203,8 +203,10 @@ static void forget_runtime_module(CUcontext ctx, CUmodule module) {
           state->id_to_sass_map.erase(f);
           state->id_to_sass_binary_map.erase(f);
           state->id_to_reg_indices_map.erase(f);
+          state->id_to_mem_info_map.erase(f);
           state->clock_opcode_ids.erase(f);
           state->exit_opcode_ids.erase(f);
+          state->device_function_opcodes.forget(f);
         }
         state->instrumented_launch_roots.erase(f);
         state->exit_quarantine_functions.erase(f);

@@ -23,13 +23,16 @@ extern std::mutex kernel_launch_state_mutex;
 
 // ── helpers ──────────────────────────────────────────────────────────────────
 
-static InstructionInfo make_instruction_info(const TraceRecordMerged& instr,
-                                             const std::map<int, std::string>* sass_map) {
+// The SASS comes from the function the opcode id names: the launch root, or
+// a device function for an id in its range. Callers hold instr_tables_mutex.
+static InstructionInfo make_instruction_info(const TraceRecordMerged& instr, CTXstate* ctx_state, CUfunction root) {
   InstructionInfo info;
   info.pc = instr.reg.pc;
   info.has_mem = instr.has_mem;
-  if (sass_map && sass_map->count(instr.reg.opcode_id)) {
-    info.mnemonic = sass_map->at(instr.reg.opcode_id);
+  const auto table = ctx_state->id_to_sass_map.find(ctx_state->function_for_opcode(root, instr.reg.opcode_id));
+  if (table != ctx_state->id_to_sass_map.end()) {
+    const auto sass = table->second.find(instr.reg.opcode_id);
+    if (sass != table->second.end()) info.mnemonic = sass->second;
   }
   return info;
 }
@@ -173,7 +176,7 @@ WarpStatusSummary collect_warp_status(CTXstate* ctx_state, uint64_t current_kern
       // Last instruction from ring buffer
       const WarpLoopState* ls = (loop_iter != ctx_state->loop_states.end()) ? &loop_iter->second : nullptr;
       if (ls && ls->filled > 0 && sass_map) {
-        entry.last_instruction = make_instruction_info(ls->newest(), sass_map);
+        entry.last_instruction = make_instruction_info(ls->newest(), ctx_state, f_func);
       }
     }
 
@@ -190,7 +193,7 @@ WarpStatusSummary collect_warp_status(CTXstate* ctx_state, uint64_t current_kern
         size_t upper = std::min(static_cast<size_t>(ls.current_loop.period), ls.current_loop.instructions.size());
         entry.loop_body.reserve(upper);
         for (size_t i = 0; i < upper; ++i) {
-          entry.loop_body.push_back(make_instruction_info(ls.current_loop.instructions[i], sass_map));
+          entry.loop_body.push_back(make_instruction_info(ls.current_loop.instructions[i], ctx_state, f_func));
         }
       }
     }

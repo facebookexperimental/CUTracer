@@ -11,6 +11,7 @@ import types
 import unittest
 
 from cutracer.query import parse_filter_expr, select_records, TraceReader
+from cutracer.types import TraceRecord
 from tests.test_base import (
     BaseValidationTest,
     count_records_of_type,
@@ -20,6 +21,12 @@ from tests.test_base import (
     REG_TRACE_NDJSON_ZST,
     REG_TRACE_NDJSON_ZST_RECORD_COUNT,
 )
+
+# An instruction of the launch root and one of a device function it calls, at
+# the same index (7) of their functions; device-function ids start at 2^30.
+CALLEE_BASE = 1 << 30
+ROOT_LOAD = "LDG.E R4, desc[UR4][R2.64] ;"
+CALLEE_STORE = "STG.E desc[UR4][R4.64], R3 ;"
 
 
 class TestParseFilterExpr(unittest.TestCase):
@@ -310,6 +317,46 @@ class TestTraceReaderEdgeCases(BaseValidationTest):
         ]
         for _ in range(2):
             self.assertEqual(list(reader.iter_records()), expected)
+
+    def _device_function_trace(self, events: list[dict]) -> list[TraceRecord]:
+        """Read events after a header whose root and device function both
+        have an instruction at index 7."""
+        metadata = {
+            "type": "kernel_metadata",
+            "instructions": {"7": {"sass": ROOT_LOAD}},
+            "device_functions": [
+                {
+                    "mangled_name": "callee",
+                    "func_addr": "0x7f0000001000",
+                    "opcode_id_base": CALLEE_BASE,
+                    "instruction_count": 8,
+                    "instructions": {str(CALLEE_BASE + 7): {"sass": CALLEE_STORE}},
+                }
+            ],
+        }
+        path = self.create_temp_file(
+            "device_functions.ndjson",
+            "\n".join(json.dumps(row) for row in [metadata, *events]) + "\n",
+        )
+        return list(TraceReader(path).iter_records())[1:]
+
+    def test_device_function_record_resolves_from_its_table(self):
+        records = self._device_function_trace(
+            [
+                {"type": "mem_addr_trace", "opcode_id": 7},
+                {"type": "mem_addr_trace", "opcode_id": CALLEE_BASE + 7},
+            ]
+        )
+        self.assertEqual([r.get("sass") for r in records], [ROOT_LOAD, CALLEE_STORE])
+
+    def test_inline_sass_wins_over_a_device_function_table(self):
+        event = {"type": "reg_trace", "opcode_id": CALLEE_BASE + 7, "sass": "NOP ;"}
+        self.assertEqual(self._device_function_trace([event]), [event])
+
+    def test_unknown_device_function_id_stays_unresolved(self):
+        # Outside the callee's range and in no table.
+        event = {"type": "reg_trace", "opcode_id": CALLEE_BASE + 100}
+        self.assertEqual(self._device_function_trace([event]), [event])
 
     def test_completion_is_retained_as_metadata_and_iteration_resets_count(self):
         event = {"type": "reg_trace", "warp": 0, "sass": "EXIT;"}

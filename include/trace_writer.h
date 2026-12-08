@@ -111,6 +111,13 @@ struct TraceRecord {
    */
   const TMATransferInfo_t* tma_info = nullptr;
   const char* reg_ipoint = nullptr;
+  /**
+   * @brief "ipoint" label of a mem_addr_trace or mem_value_trace record: "B"
+   * when its hook runs before the instruction, "A" after it. nullptr writes
+   * the mode's default position ("B" for mem_addr_trace, "A" for
+   * mem_value_trace).
+   */
+  const char* addr_ipoint = nullptr;
 
   // ========== Constructors for convenience ==========
 

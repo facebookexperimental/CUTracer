@@ -32,6 +32,7 @@
 #include <regex>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <type_traits>
 #include <unordered_map>
@@ -48,6 +49,8 @@
 #include "common.h"
 #include "cubin_identity.h"
 #include "cuda_callback_guard.h"
+#include "device_function_opcodes.h"
+#include "instr_mem_info.h"
 #include "kernel_checksum.h"
 #include "launch_attributes.h"
 
@@ -550,6 +553,41 @@ static void ensure_kernel_checksum(KernelFuncMetadata& meta, CUcontext ctx, CUfu
   meta.kernel_checksum = compute_kernel_checksum(meta.mangled_name, instrs);
 }
 
+static constexpr bool memory_space_names_match_nvbit() {
+  if (sizeof(InstrType::MemorySpaceStr) / sizeof(InstrType::MemorySpaceStr[0]) != cutracer::kMemorySpaceCount) {
+    return false;
+  }
+  for (size_t i = 0; i < cutracer::kMemorySpaceCount; ++i) {
+    if (std::string_view(cutracer::kMemorySpaceNames[i]) != std::string_view(InstrType::MemorySpaceStr[i])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+static_assert(memory_space_names_match_nvbit(), "cutracer::kMemorySpaceNames must match InstrType::MemorySpaceStr");
+
+/**
+ * @brief Static memory attributes of an instruction, or nullopt for one that
+ * names no memory space and has no memory-reference operand.
+ */
+static std::optional<cutracer::InstrMemInfo> instr_mem_info(Instr* instr) {
+  cutracer::InstrMemInfo info;
+  info.space = static_cast<int>(instr->getMemorySpace());
+  for (int i = 0; i < instr->getNumOperands(); i++) {
+    if (instr->getOperand(i)->type == InstrType::OperandType::MREF) {
+      info.mrefs++;
+    }
+  }
+  if (info.space == static_cast<int>(InstrType::MemorySpace::NONE) && info.mrefs == 0) {
+    return std::nullopt;
+  }
+  info.is_load = instr->isLoad();
+  info.is_store = instr->isStore();
+  info.size = instr->getSize();
+  return info;
+}
+
 /**
  * @brief Check if an instruction should be instrumented based on category filtering.
  *
@@ -800,6 +838,20 @@ bool instrument_function_if_needed(CUcontext ctx, CUfunction func) {
     const std::vector<Instr*>& instrs = nvbit_get_instrs(ctx, f);
     loprintf_v("Inspecting kernel %s at address 0x%lx\n", nvbit_get_func_name(ctx, f), nvbit_get_func_addr(ctx, f));
 
+    // A device function's records carry ids from its own range, so none of
+    // them names the root instruction that has the same index.
+    uint32_t opcode_base = 0;
+    if (f != func) {
+      std::unique_lock<std::shared_mutex> tables(ctx_state->instr_tables_mutex);
+      const auto base = ctx_state->device_function_opcodes.reserve(f, static_cast<uint32_t>(instrs.size()));
+      if (!base) {
+        loprintf("ERROR: no opcode ids left for device function %s; it is not instrumented\n",
+                 mangled_name ? mangled_name : "unknown");
+        continue;
+      }
+      opcode_base = *base;
+    }
+
     // Get or create per-function metadata (checksum already computed by helper)
     auto& meta = get_or_create_kernel_func_metadata(f, ctx);
     meta.instruction_count = instrs.size();
@@ -831,6 +883,7 @@ bool instrument_function_if_needed(CUcontext ctx, CUfunction func) {
     std::map<int, std::string> sass_by_opcode;
     std::map<int, std::vector<uint8_t>> binary_by_opcode;
     std::map<int, RegIndices> reg_indices_by_opcode;
+    std::map<int, cutracer::InstrMemInfo> mem_info_by_opcode;
     uint32_t cnt = 0;
     /* iterate on all the static instructions in the function */
     for (auto instr : instrs) {
@@ -845,12 +898,15 @@ bool instrument_function_if_needed(CUcontext ctx, CUfunction func) {
       OperandLists operands;
       OperandContext op_ctx;  // Context for implicit register collection
       int mref_idx = 0;
-      int opcode_id = instr->getIdx();
+      int opcode_id = static_cast<int>(opcode_base + instr->getIdx());
       const bool exit_for_deadlock_check = is_exit_for_deadlock_check(instr);
       const bool trace_instruction_selected =
           (exit_for_deadlock_check || should_instrument_instr_by_trace_category(instr)) &&
           should_instrument_trace_pc(instr->getOffset());
       sass_by_opcode[opcode_id] = std::string(instr->getSass());
+      if (const auto mem_info = instr_mem_info(instr)) {
+        mem_info_by_opcode[opcode_id] = *mem_info;
+      }
 
       // Collect SASS binary encoding (nvbit 1.8+)
       {
@@ -1113,11 +1169,21 @@ bool instrument_function_if_needed(CUcontext ctx, CUfunction func) {
       ctx_state->id_to_sass_map[f] = std::move(sass_by_opcode);
       ctx_state->id_to_sass_binary_map[f] = std::move(binary_by_opcode);
       ctx_state->id_to_reg_indices_map[f] = std::move(reg_indices_by_opcode);
+      ctx_state->id_to_mem_info_map[f] = std::move(mem_info_by_opcode);
       ctx_state->clock_opcode_ids[f] = std::move(clock_ids);
       ctx_state->exit_opcode_ids[f] = std::move(exit_ids);
     }
 
     /* ============================================ */
+  }
+
+  {
+    std::vector<CUfunction> callees;
+    for (auto f : related_functions) {
+      if (f != func) callees.push_back(f);
+    }
+    std::unique_lock<std::shared_mutex> tables(ctx_state->instr_tables_mutex);
+    ctx_state->device_function_opcodes.set_callees(func, std::move(callees));
   }
 
   if (should_instrument) instrument_function_exits(ctx, ctx_state, func);
@@ -1277,6 +1343,83 @@ static void prepare_exit_quarantine(CTXstate* ctx_state, uint64_t launch_id, con
 }
 
 /**
+ * @brief The static instruction table of function `f`, keyed by the opcode ids
+ * its records carry: SASS, binary encoding, register indices and, for memory
+ * instructions, memory attributes.
+ */
+static nlohmann::json instruction_table_json(CTXstate* ctx_state, CUfunction f) {
+  nlohmann::json instr_table = nlohmann::json::object();
+  for (const auto& [opcode_id, sass] : ctx_state->id_to_sass_map[f]) {
+    nlohmann::json entry;
+    entry["sass"] = sass;
+
+    // Binary encoding (hex string, from getSassBinary())
+    auto bin_func_it = ctx_state->id_to_sass_binary_map.find(f);
+    if (bin_func_it != ctx_state->id_to_sass_binary_map.end()) {
+      auto bin_it = bin_func_it->second.find(opcode_id);
+      if (bin_it != bin_func_it->second.end()) {
+        const auto& bytes = bin_it->second;
+        std::string hex;
+        hex.reserve(bytes.size() * 2);
+        for (uint8_t b : bytes) {
+          char buf[3];
+          snprintf(buf, sizeof(buf), "%02x", b);
+          hex += buf;
+        }
+        entry["binary"] = hex;
+      }
+    }
+
+    // Register indices (static data from instrumentation time)
+    auto reg_func_it = ctx_state->id_to_reg_indices_map.find(f);
+    if (reg_func_it != ctx_state->id_to_reg_indices_map.end()) {
+      auto reg_it = reg_func_it->second.find(opcode_id);
+      if (reg_it != reg_func_it->second.end()) {
+        const auto& ri = reg_it->second;
+        if (!ri.reg_indices.empty()) {
+          entry["regs"] = ri.reg_indices;
+        }
+        if (!ri.ureg_indices.empty()) {
+          entry["uregs"] = ri.ureg_indices;
+        }
+      }
+    }
+
+    auto mem_func_it = ctx_state->id_to_mem_info_map.find(f);
+    if (mem_func_it != ctx_state->id_to_mem_info_map.end()) {
+      auto mem_it = mem_func_it->second.find(opcode_id);
+      if (mem_it != mem_func_it->second.end()) {
+        entry["mem"] = mem_it->second.to_json();
+      }
+    }
+
+    instr_table[std::to_string(opcode_id)] = entry;
+  }
+  return instr_table;
+}
+
+/**
+ * @brief The instrumented device functions a launch of `root` can call, each
+ * with the opcode-id range its records carry and its instruction table.
+ */
+static nlohmann::json device_functions_json(CTXstate* ctx_state, CUfunction root) {
+  nlohmann::json functions = nlohmann::json::array();
+  for (CUfunction callee : ctx_state->device_function_opcodes.callees_of(root)) {
+    const auto base = ctx_state->device_function_opcodes.base_of(callee);
+    const auto meta = kernel_metadata_by_func.find(callee);
+    if (!base || meta == kernel_metadata_by_func.end() || !ctx_state->id_to_sass_map.count(callee)) continue;
+    std::ostringstream func_addr;
+    func_addr << "0x" << std::hex << meta->second.func_addr;
+    functions.push_back({{"mangled_name", meta->second.mangled_name},
+                         {"func_addr", func_addr.str()},
+                         {"opcode_id_base", *base},
+                         {"instruction_count", meta->second.instruction_count},
+                         {"instructions", instruction_table_json(ctx_state, callee)}});
+  }
+  return functions;
+}
+
+/**
  * @brief Build a kernel_metadata JSON object for the trace file header.
  *
  * Combines per-function static attributes (from KernelFuncMetadata) with
@@ -1284,8 +1427,10 @@ static void prepare_exit_quarantine(CTXstate* ctx_state, uint64_t launch_id, con
  * Optionally includes the CPU-side call stack captured at kernel launch time.
  *
  * When func and ctx_state are provided, includes a per-instruction table with
- * SASS strings, binary encodings, and register indices — all static data
- * collected once during instrumentation.
+ * SASS strings, binary encodings, register indices and, for memory
+ * instructions, memory attributes — all static data collected once during
+ * instrumentation — and one for each instrumented device function the root
+ * calls.
  */
 static nlohmann::json build_kernel_metadata_json(const KernelFuncMetadata& meta, const KernelDimensions& dims,
                                                  unsigned int dynamic_shmem, const ClusterLaunchInfo& cluster,
@@ -1331,48 +1476,12 @@ static nlohmann::json build_kernel_metadata_json(const KernelFuncMetadata& meta,
     }
   }
 
-  // Embed per-instruction static table (SASS, binary encoding, register indices)
+  // Embed the per-instruction static tables (SASS, binary encoding, register
+  // indices, memory attributes): the root's, and each device function's
+  // under the opcode ids its records carry.
   if (func && ctx_state && ctx_state->id_to_sass_map.count(func)) {
-    nlohmann::json instr_table = nlohmann::json::object();
-    for (const auto& [opcode_id, sass] : ctx_state->id_to_sass_map[func]) {
-      nlohmann::json entry;
-      entry["sass"] = sass;
-
-      // Binary encoding (hex string, from getSassBinary())
-      auto bin_func_it = ctx_state->id_to_sass_binary_map.find(func);
-      if (bin_func_it != ctx_state->id_to_sass_binary_map.end()) {
-        auto bin_it = bin_func_it->second.find(opcode_id);
-        if (bin_it != bin_func_it->second.end()) {
-          const auto& bytes = bin_it->second;
-          std::string hex;
-          hex.reserve(bytes.size() * 2);
-          for (uint8_t b : bytes) {
-            char buf[3];
-            snprintf(buf, sizeof(buf), "%02x", b);
-            hex += buf;
-          }
-          entry["binary"] = hex;
-        }
-      }
-
-      // Register indices (static data from instrumentation time)
-      auto reg_func_it = ctx_state->id_to_reg_indices_map.find(func);
-      if (reg_func_it != ctx_state->id_to_reg_indices_map.end()) {
-        auto reg_it = reg_func_it->second.find(opcode_id);
-        if (reg_it != reg_func_it->second.end()) {
-          const auto& ri = reg_it->second;
-          if (!ri.reg_indices.empty()) {
-            entry["regs"] = ri.reg_indices;
-          }
-          if (!ri.ureg_indices.empty()) {
-            entry["uregs"] = ri.ureg_indices;
-          }
-        }
-      }
-
-      instr_table[std::to_string(opcode_id)] = entry;
-    }
-    md["instructions"] = instr_table;
+    md["instructions"] = instruction_table_json(ctx_state, func);
+    md["device_functions"] = device_functions_json(ctx_state, func);
   }
 
   // Effective enabled instrument modes (post init_analysis() if/else

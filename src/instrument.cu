@@ -14,6 +14,7 @@
 #include "analysis.h"
 #include "env_config.h"
 #include "instrument.h"
+#include "instrument_metadata.h"
 #include "log.h"
 #include "nvbit.h"
 
@@ -149,7 +150,7 @@ bool instrument_register_trace(Instr* instr, int opcode_id, CTXstate* ctx_state,
 void instrument_memory_addr_trace(Instr* instr, int opcode_id, CTXstate* ctx_state, int mref_idx) {
   /* insert call to the instrumentation function with its
    * arguments */
-  nvbit_insert_call(instr, "instrument_mem", get_ipoint_from_config(InstrumentType::MEM_ADDR_TRACE, IPOINT_BEFORE));
+  nvbit_insert_call(instr, "instrument_mem", to_ipoint(effective_instrument_ipoint(InstrumentType::MEM_ADDR_TRACE)));
   /* predicate value */
   nvbit_add_call_arg_guard_pred_val(instr);
   /* opcode id */
@@ -304,7 +305,7 @@ void instrument_memory_value_trace(Instr* instr, int opcode_id, CTXstate* ctx_st
 
   // Default to IPOINT_AFTER for value capture (values available after load completes)
   nvbit_insert_call(instr, "instrument_mem_value",
-                    get_ipoint_from_config(InstrumentType::MEM_VALUE_TRACE, IPOINT_AFTER));
+                    to_ipoint(effective_instrument_ipoint(InstrumentType::MEM_VALUE_TRACE)));
 
   // Guard predicate value
   nvbit_add_call_arg_guard_pred_val(instr);

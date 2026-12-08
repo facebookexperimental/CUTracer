@@ -228,6 +228,28 @@ class CompletionConsistencyTest(BaseValidationTest):
                     any("SASS set mismatch" in error for error in result["differences"])
                 )
 
+    def test_device_function_sass_comes_from_its_table(self) -> None:
+        callee = 1 << 30
+        header = {
+            **self.header,
+            "device_functions": [
+                {
+                    "mangled_name": "callee",
+                    "func_addr": "0x1000",
+                    "opcode_id_base": callee,
+                    "instruction_count": 1,
+                    "instructions": {str(callee): {"sass": "MOV R0, RZ;"}},
+                }
+            ],
+        }
+        event = {key: value for key, value in self.event.items() if key != "sass"}
+        event["opcode_id"] = callee
+        result = compare_trace_formats(
+            self.text_file, self._write_records([header, event, self.footer], False)
+        )
+        self.assertTrue(result["consistent"], result["differences"])
+        self.assertEqual(result["unique_sass_count"], 1)
+
     def test_invalid_completion_is_still_rejected(self) -> None:
         footer = dict(self.footer)
         del footer["channel_drained"]

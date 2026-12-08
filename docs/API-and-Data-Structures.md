@@ -80,6 +80,7 @@ Groups operand data for instrumentation functions:
 - `CTXstate`
   - Channel: `channel_dev`, `channel_host`.
   - SASS maps: `id_to_sass_map`, `clock_opcode_ids`, `exit_opcode_ids`.
+  - Device functions: `device_function_opcodes` (the opcode-id range of each instrumented device function and the device functions each launch root calls, retired with their module like the SASS maps) and `function_for_opcode(root, opcode_id)`, the function whose maps describe an opcode id.
   - Deadlock detection state: `loop_states`, `active_warps`, `pending_mem_by_warp`, timestamps, and termination counters.
 
 ## Logging Helpers (from `include/log.h`) 📝

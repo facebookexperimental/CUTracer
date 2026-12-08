@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://github.com/facebookexperimental/CUTracer/schemas/mem_value_trace.schema.json",
   "title": "CUTracer Memory Value Trace Record",
-  "description": "Schema for MSG_TYPE_MEM_VALUE_ACCESS (type='mem_value_trace') - records the per-thread memory addresses AND the values read/written, captured IPOINT_AFTER (ipoint='A').",
+  "description": "Schema for MSG_TYPE_MEM_VALUE_ACCESS (type='mem_value_trace') - records the per-thread memory addresses AND the values read/written, captured after the instruction by default (ipoint='A').",
   "type": "object",
   "required": [
     "type",
@@ -70,17 +70,17 @@
     "opcode_id": {
       "type": "integer",
       "minimum": 0,
-      "description": "Opcode identifier"
+      "description": "Static instruction id: the instruction's index in the launch root, or, for an instruction of a device function the root calls, an id from that function's range (2^30 and up; see kernel_metadata.device_functions)"
     },
     "pc": {
       "type": "string",
       "pattern": "^0x[0-9a-fA-F]+$",
-      "description": "Instruction byte offset within the kernel function (hex). This is not an absolute virtual address; combine with func_addr from kernel_metadata to get the runtime address."
+      "description": "Instruction byte offset (hex) within the function opcode_id belongs to: the launch root, or the device function whose kernel_metadata.device_functions range holds opcode_id. This is not an absolute virtual address; combine with func_addr from kernel_metadata to get the runtime address of a root instruction."
     },
     "ipoint": {
       "type": "string",
-      "enum": ["A"],
-      "description": "Instrumentation point: 'A' (IPOINT_AFTER) for value traces, so the read/written values are observable."
+      "enum": ["A", "B"],
+      "description": "Resolved instrumentation point of the record: 'A' (IPOINT_AFTER, the default, so loaded values are observable) or 'B' when CUTRACER_INSTRUMENT_IPOINT or CUTRACER_INSTRUMENT_IPOINT_UNIFORM moves the hook before the instruction. kernel_metadata.instrument_ipoints.mem_value_trace records the same position; older traces always write 'A'."
     },
     "mem_space": {
       "type": "integer",

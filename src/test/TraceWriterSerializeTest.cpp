@@ -366,6 +366,27 @@ TEST(SerializeRecordRapidjson, MemValueTrace_RegsPerLaneClampedToFour) {
   EXPECT_EQ(out["values"][0].size(), 4u);
 }
 
+// The ipoint label is the resolved position of the record's hook, which
+// CUTRACER_INSTRUMENT_IPOINT can move; without one it is the mode's default.
+TEST(SerializeRecordRapidjson, MemAddrTrace_IpointIsTheResolvedPosition) {
+  mem_addr_access_t m{};
+  m.header.type = MSG_TYPE_MEM_ADDR_ACCESS;
+  TraceRecord rec = TraceRecord::create_mem_trace(testCtx(), "LDS", 0, 0, &m);
+  EXPECT_EQ(parseRj(rec)["ipoint"], "B");
+  rec.addr_ipoint = "A";
+  EXPECT_EQ(parseRj(rec)["ipoint"], "A");
+}
+
+TEST(SerializeRecordRapidjson, MemValueTrace_IpointIsTheResolvedPosition) {
+  mem_value_access_t mv{};
+  mv.header.type = MSG_TYPE_MEM_VALUE_ACCESS;
+  mv.access_size = 4;
+  TraceRecord rec = TraceRecord::create_mem_value_trace(testCtx(), "LDS", 0, 0, &mv);
+  EXPECT_EQ(parseRj(rec)["ipoint"], "A");
+  rec.addr_ipoint = "B";
+  EXPECT_EQ(parseRj(rec)["ipoint"], "B");
+}
+
 // With no parsed transfer info, only the base record is emitted (no
 // tma_transfer_info / desc_addr) -- matches nlohmann's `if (info != nullptr)`.
 TEST(SerializeRecordRapidjson, TmaTrace_NoTransferInfo_BaseFieldsOnly) {

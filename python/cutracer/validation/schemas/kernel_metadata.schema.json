@@ -238,7 +238,7 @@
     },
     "instructions": {
       "type": "object",
-      "description": "Per-opcode instruction table mapping opcode_id to instruction details (sass, binary encoding, register indices)",
+      "description": "Per-opcode instruction table mapping opcode_id to instruction details (sass, binary encoding, register indices, memory attributes)",
       "additionalProperties": {
         "type": "object",
         "properties": {
@@ -260,9 +260,45 @@
             "type": "array",
             "items": { "type": "integer" },
             "description": "Uniform register indices used by this instruction"
+          },
+          "mem": {
+            "type": "object",
+            "description": "Static memory attributes of an instruction that names a memory space or has a memory-reference operand, as NVBit's Instr API reports them at instrumentation time. Absent for other instructions and in older traces.",
+            "properties": {
+              "space": {
+                "type": ["string", "integer"],
+                "description": "NVBit InstrType::MemorySpace name (NONE, LOCAL, GENERIC, GLOBAL, SHARED, CONSTANT, GLOBAL_TO_SHARED, SURFACE, TEXTURE, DISTRIBUTED_SHARED, TENSOR_MEM, TENSOR_CORE_MEM), or its number when newer than CUTracer's table"
+              },
+              "load": { "type": "boolean", "description": "Instr::isLoad()" },
+              "store": { "type": "boolean", "description": "Instr::isStore()" },
+              "size": { "type": "integer", "minimum": 0, "description": "Access size in bytes (Instr::getSize())" },
+              "mrefs": { "type": "integer", "minimum": 0, "description": "Number of memory-reference (MREF) operands" }
+            },
+            "required": ["space", "load", "store", "size", "mrefs"],
+            "additionalProperties": false
           }
         },
         "required": ["sass"]
+      }
+    },
+    "device_functions": {
+      "type": "array",
+      "description": "Instrumented device functions the launch root can call. Records of a device function carry opcode ids from its range [opcode_id_base, opcode_id_base + instruction_count), all at least 2^30, so they never share an id with a root instruction; such a record's pc is an offset within that function. Each function's instructions table is keyed by the ids its records carry. Empty when the root calls no instrumented device function. NVBit does not always report a module's device functions (it can miss them after the module is unloaded and loaded again), so an executed CALL.ABS whose target is not the func_addr of a listed function, or a call through a register, ran uninstrumented. Absent in older traces, where a callee's record carries its index within the callee and cannot be told apart from a root record.",
+      "items": {
+        "type": "object",
+        "properties": {
+          "mangled_name": { "type": "string" },
+          "func_addr": {
+            "type": "string",
+            "pattern": "^0x[0-9a-fA-F]+$",
+            "description": "The device function's address, the target a CALL.ABS to it names"
+          },
+          "opcode_id_base": { "type": "integer", "minimum": 1073741824, "maximum": 2147483647 },
+          "instruction_count": { "type": "integer", "minimum": 0 },
+          "instructions": { "$ref": "#/properties/instructions" }
+        },
+        "required": ["mangled_name", "func_addr", "opcode_id_base", "instruction_count", "instructions"],
+        "additionalProperties": false
       }
     },
     "instrument_modes": {
@@ -279,10 +315,22 @@
         "reg_trace": {
           "type": "string",
           "enum": ["BEFORE", "AFTER"]
+        },
+        "mem_addr_trace": {
+          "type": "string",
+          "enum": ["BEFORE", "AFTER"]
+        },
+        "mem_value_trace": {
+          "type": "string",
+          "enum": ["BEFORE", "AFTER"]
+        },
+        "tma_trace": {
+          "type": "string",
+          "enum": ["BEFORE", "AFTER"]
         }
       },
       "additionalProperties": false,
-      "description": "Effective register-capture position resolved by the instrumentation configuration. reg_trace is present only when enabled. Optional for legacy traces; absence does not establish BEFORE."
+      "description": "Effective capture position, before or after the instruction executes, of each enabled mode whose records describe one execution of their instruction, as the instrumentation configuration (CUTRACER_INSTRUMENT_IPOINT, CUTRACER_INSTRUMENT_IPOINT_UNIFORM) resolves it: reg_trace and mem_addr_trace default to BEFORE, mem_value_trace to AFTER, and tma_trace is always BEFORE. A mode is present only when enabled. Optional for legacy traces, which record reg_trace at most; an absent mode's position is unknown."
     },
     "instr_categories": {
       "type": ["array", "null"],

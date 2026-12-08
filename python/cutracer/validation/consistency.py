@@ -20,6 +20,7 @@ from typing import Any, Dict, Set, Tuple, Union
 from tritonparse._json_compat import JSONDecodeError, loads
 
 from .compression import detect_compression, open_trace_file
+from .instruction_table import instruction_sass
 from .text_validator import MEM_ACCESS_HEADER_PATTERN, REG_INFO_HEADER_PATTERN
 
 
@@ -70,8 +71,9 @@ def _extract_json_stats(
 
     Supports Zstd-compressed files via open_trace_file().
     Handles both legacy traces (inline "sass" per record) and new traces
-    where SASS is stored in the kernel_metadata "instructions" table and
-    looked up via opcode_id.
+    where SASS is stored in the kernel_metadata instruction tables (the launch
+    root's "instructions" and each "device_functions" entry's) and looked up
+    via opcode_id.
 
     Returns:
         Dictionary with type_counts, unique_ctas, unique_warps, unique_sass.
@@ -93,11 +95,8 @@ def _extract_json_stats(
 
             msg_type = record.get("type", "unknown")
             if msg_type == "kernel_metadata":
-                # Cache instruction table for sass lookup by opcode_id
-                instructions = record.get("instructions", {})
-                for opcode_id, info in instructions.items():
-                    if isinstance(info, dict) and "sass" in info:
-                        sass_table[opcode_id] = info["sass"]
+                # Cache the instruction tables for sass lookup by opcode_id
+                sass_table.update(instruction_sass(record))
                 continue
             if msg_type == "capture_completion":
                 # Completion describes the capture, not an executed instruction.

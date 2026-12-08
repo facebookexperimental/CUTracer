@@ -11,7 +11,8 @@
 
 ## mem_addr_trace (heavy) 🧠
 - Emits: 32-lane memory addresses for memory-reference instructions at
-  `IPOINT_BEFORE`
+  `IPOINT_BEFORE` by default (`CUTRACER_INSTRUMENT_IPOINT` can move the hook;
+  each record's `ipoint` says where it ran)
 - On SM90+: also emits static memory space, a cluster-shared lane mask, issuer
   cluster rank, and 32 lane-indexed target CTA ranks. CUDA 12.8 is the minimum
   supported toolkit for this runtime DSM attribution path.
@@ -29,7 +30,7 @@
 - Use for: detailed data flow analysis, value-level tracing
 - Instrument via: `CUTRACER_INSTRUMENT=mem_value_trace`
 - Record size: ~820 bytes per record
-- Always captured at `IPOINT_AFTER` for consistent timing semantics
+- Captured at `IPOINT_AFTER` by default, so loaded values are visible; `CUTRACER_INSTRUMENT_IPOINT` can move the hook, and each record's `ipoint` says where it ran
 - ⚠️ `mem_value_trace` already includes address information; usually no need to enable both `mem_addr_trace` and `mem_value_trace`
 
 ## tma_trace (medium) 📦

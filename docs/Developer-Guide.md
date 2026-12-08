@@ -29,7 +29,7 @@
 
 ## Mapping opcode_id to SASS mnemonic 🔤
 - During instrumentation, CUTracer records a per-function mapping `opcode_id -> SASS string` and the set of clock and EXIT opcode IDs.
-- Analyses can look up the mnemonic via `ctx_state->id_to_sass_map[f][opcode_id]` after retrieving the current `CUfunction` from `kernel_launch_id`.
+- Analyses look the mnemonic up in `ctx_state->id_to_sass_map[f][opcode_id]` with `f = ctx_state->function_for_opcode(root, opcode_id)`: the launch root retrieved from `kernel_launch_id` for an instruction index, or the device function whose opcode-id range holds the id. Device functions get their own ranges, from `kDeviceFunctionOpcodeBase` in `include/device_function_opcodes.h`, so a callee's record never shares an id with a root instruction.
 
 ## Kernel boundaries and iteration 📌
 - Each kernel launch is assigned a `kernel_launch_id`. When the receiver observes a change, it finalizes and dumps data for the previous kernel.
