@@ -5,7 +5,9 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <string>
+#include <string_view>
 #include <unordered_set>
 #include <vector>
 
@@ -144,6 +146,57 @@ TEST(InstrCategory, FenceFilterKeepsNoPlainLoadOrStore) {
 TEST(InstrCategory, FilterNamesInEnumOrder) {
   const std::vector<std::string> expected = {"mma", "sync", "fence"};
   EXPECT_EQ(instr_category_filter_names({InstrCategory::FENCE, InstrCategory::SYNC, InstrCategory::MMA}), expected);
+}
+
+TEST(InstrCategory, DetectsMmaVariantsAndTmaReduction) {
+  const char* mma_variants[] = {
+      "UTCHMMA gdesc[UR44], gdesc[UR46], tmem[UR53], tmem[UR60], idesc[UR61], UP1 ;",
+      "UTCIMMA gdesc[UR44], gdesc[UR46], tmem[UR53], tmem[UR60], idesc[UR61], UP1 ;",
+      "UTCQMMA gdesc[UR44], gdesc[UR46], tmem[UR53], tmem[UR60], idesc[UR61], UP1 ;",
+      "UTCOMMA gdesc[UR44], gdesc[UR46], tmem[UR53], tmem[UR60], idesc[UR61], UP1 ;",
+      "/*0a00*/   UTCHMMA gdesc[UR44], gdesc[UR46], tmem[UR53], tmem[UR60], idesc[UR61], UP1 ;",
+      "HGMMA.16816.F16 desc[UR8], desc[UR12], desc[UR0], R24 ;",
+  };
+  for (const auto* sass : mma_variants) {
+    EXPECT_EQ(detect_instr_category(sass), InstrCategory::MMA) << sass;
+  }
+  EXPECT_EQ(detect_instr_category("UTMAREDG.2D.ADD [UR8], [R16], R32"), InstrCategory::TMA);
+}
+
+TEST(InstrCategory, NullAndUncategorizedArithmeticReturnNone) {
+  EXPECT_EQ(detect_instr_category(nullptr), InstrCategory::NONE);
+  EXPECT_EQ(detect_instr_category("FADD R0, R1, R2"), InstrCategory::NONE);
+  EXPECT_EQ(detect_instr_category("MOV R0, R1"), InstrCategory::NONE);
+}
+
+TEST(InstrCategory, CategoryNames) {
+  EXPECT_STREQ(get_instr_category_name(InstrCategory::NONE), "NONE");
+  EXPECT_STREQ(get_instr_category_name(InstrCategory::MMA), "MMA");
+  EXPECT_STREQ(get_instr_category_name(InstrCategory::TMA), "TMA");
+  EXPECT_STREQ(get_instr_category_name(InstrCategory::SYNC), "SYNC");
+  EXPECT_STREQ(get_instr_category_name(InstrCategory::MEM), "MEM");
+  EXPECT_STREQ(get_instr_category_name(InstrCategory::ASYNC), "ASYNC");
+  EXPECT_STREQ(get_instr_category_name(InstrCategory::CTRL), "CTRL");
+  EXPECT_STREQ(get_instr_category_name(InstrCategory::FENCE), "FENCE");
+}
+
+TEST(InstrCategory, PatternDescriptionAndCategoryHelpers) {
+  const char* mma_sass = "UTCHMMA gdesc[UR44], gdesc[UR46], tmem[UR53], tmem[UR60], idesc[UR61], UP1 ;";
+  const char* desc = get_instr_pattern_description(mma_sass);
+  ASSERT_NE(desc, nullptr);
+  EXPECT_NE(std::string_view(desc).find("Blackwell UTCHMMA"), std::string_view::npos);
+  EXPECT_EQ(get_instr_pattern_description("FADD R0, R1, R2"), nullptr);
+  EXPECT_EQ(get_instr_pattern_description(nullptr), nullptr);
+
+  EXPECT_TRUE(is_instr_category(mma_sass, InstrCategory::MMA));
+  EXPECT_FALSE(is_instr_category(mma_sass, InstrCategory::TMA));
+  EXPECT_FALSE(is_instr_category(mma_sass, InstrCategory::SYNC));
+
+  const auto mma_patterns = get_patterns_for_category(InstrCategory::MMA);
+  EXPECT_FALSE(mma_patterns.empty());
+  EXPECT_TRUE(std::any_of(mma_patterns.begin(), mma_patterns.end(),
+                          [](const char* pattern) { return std::string_view(pattern) == "UTCHMMA"; }));
+  EXPECT_TRUE(get_patterns_for_category(InstrCategory::NONE).empty());
 }
 
 }  // namespace

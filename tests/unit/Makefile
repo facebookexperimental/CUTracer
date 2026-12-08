@@ -18,8 +18,8 @@ TESTS = test_instr_category test_kernel_types test_cubin_identity test_capture_c
 
 all: $(TESTS)
 
-test_instr_category: test_instr_category.cpp ../../include/instr_category.h
-	$(CXX) $(CXXFLAGS) -o $@ $<
+test_instr_category: ../../src/test/InstrCategoryTest.cpp ../../include/instr_category.h
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(GTEST_CPPFLAGS) $< $(LDFLAGS) $(GTEST_LIBS) -o $@
 
 test_kernel_types: test_kernel_types.cpp ../../include/kernel_types.h
 	$(CXX) $(CXXFLAGS) -o $@ $<
