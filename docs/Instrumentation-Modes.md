@@ -33,7 +33,7 @@
 - ⚠️ `mem_value_trace` already includes address information; usually no need to enable both `mem_addr_trace` and `mem_value_trace`
 
 ## tma_trace (medium) 📦
-- Emits: `tma_param_size`, `tma_transfer_info` (the TMA parameter handle parsed on the host by NVBit's `nvbit_parse_tma_transfer_info()`: bulk/tensor kind, source and destination memory spaces, shared-memory data and mbarrier addresses, tiled tensor map) and `desc_addr` (stable per-tensor key)
+- Emits: `tma_param_size`, `tma_transfer_info` (the TMA parameter handle parsed on the host by NVBit's `nvbit_parse_tma_transfer_info()`: bulk/tensor kind, source and destination memory spaces, shared-memory data and mbarrier addresses, the global address of a non-tensor bulk copy (`global_address`) or the tensor map of a tensor copy (`tensor_map_address`), tiled tensor map) and `desc_addr` (the tiled tensor's global address, a stable per-tensor key; for a non-tensor bulk copy, the copy's global address)
 - Targets: instructions NVBit classifies as TMA (`isTMAMem()` / `isTMATensor()`): `UTMALDG`, `UTMASTG`, `UTMAREDG`, `UTMAPF`, `UBLKCP`, `UBLKRED`, `UBLKPF`
 - Use for: analyzing Tensor Memory Access patterns on Hopper (sm_90) and Blackwell (sm_100+) GPUs
 - Instrument via: `CUTRACER_INSTRUMENT=tma_trace`

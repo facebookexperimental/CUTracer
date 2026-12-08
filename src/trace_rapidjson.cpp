@@ -302,6 +302,45 @@ void rj_tma_shared_addr(JW& w, const char* key, const TMAAddress_t& addr) {
   w.EndObject();
 }
 
+// Global-memory side of a transfer: the start address of a non-tensor bulk copy
+// (UBLKCP, UBLKRED) or the tensor map address of a tensor copy. Read the
+// `.global` union member only — callers guard on the memspace being GLOBAL.
+void rj_tma_global_addr(JW& w, const char* key, const TMATransferInfo_t& info, const TMAAddress_t& addr) {
+  w.Key(key);
+  w.StartObject();
+  if (info.is_tensor) {
+    rj_key_hex(w, "tensor_map_address", addr.global.tensor_map_address);
+  } else {
+    rj_key_hex(w, "global_address", addr.global.bulk_copy_address);
+  }
+  w.EndObject();
+}
+
+bool is_shared_memspace(InstrType::MemorySpace space) {
+  return space == InstrType::MemorySpace::SHARED || space == InstrType::MemorySpace::DISTRIBUTED_SHARED;
+}
+
+void rj_tma_side(JW& w, const char* key, const TMATransferInfo_t& info, InstrType::MemorySpace space,
+                 const TMAAddress_t& addr) {
+  if (is_shared_memspace(space)) {
+    rj_tma_shared_addr(w, key, addr);
+  } else if (space == InstrType::MemorySpace::GLOBAL) {
+    rj_tma_global_addr(w, key, info, addr);
+  }
+}
+
+// The global side of a non-tensor bulk copy, or nullptr when neither side is
+// global.
+const TMAAddress_t* bulk_global_side(const TMATransferInfo_t& info) {
+  if (info.src_memspace == InstrType::MemorySpace::GLOBAL) {
+    return &info.src;
+  }
+  if (info.dst_memspace == InstrType::MemorySpace::GLOBAL) {
+    return &info.dst;
+  }
+  return nullptr;
+}
+
 // Tiled tensor map. Only call when is_tensor && tensor.mode == TILED.
 void rj_tma_tiled(JW& w, const TMATransferInfo_t& info) {
   const auto& tiled = info.tensor.map.tiled;
@@ -348,14 +387,8 @@ void rj_tma_transfer_info(JW& w, const TMATransferInfo_t& info) {
   rj_key_enum(w, "src_memspace", InstrType::MemorySpaceStr, static_cast<int>(info.src_memspace));
   rj_key_enum(w, "dst_memspace", InstrType::MemorySpaceStr, static_cast<int>(info.dst_memspace));
 
-  if (info.dst_memspace == InstrType::MemorySpace::SHARED ||
-      info.dst_memspace == InstrType::MemorySpace::DISTRIBUTED_SHARED) {
-    rj_tma_shared_addr(w, "dst", info.dst);
-  }
-  if (info.src_memspace == InstrType::MemorySpace::SHARED ||
-      info.src_memspace == InstrType::MemorySpace::DISTRIBUTED_SHARED) {
-    rj_tma_shared_addr(w, "src", info.src);
-  }
+  rj_tma_side(w, "dst", info, info.dst_memspace, info.dst);
+  rj_tma_side(w, "src", info, info.src_memspace, info.src);
 
   if (!info.is_tensor) {
     return;
@@ -402,11 +435,12 @@ void rj_tma(JW& w, const TraceRecord& rec, const tma_access_t* t, const TMATrans
     rj_tma_transfer_info(w, *info);
     w.EndObject();
     // Stable per-tensor key for downstream dedup: parsed global tensor address
-    // for tiled tensors, else the raw bulk source address.
+    // for tiled tensors, else the global address of a bulk copy.
+    const TMAAddress_t* bulk_global = info->is_bulk ? bulk_global_side(*info) : nullptr;
     if (info->is_tensor && info->tensor.mode == InstrType::TMALoadMode::TILED) {
       rj_key_hex(w, "desc_addr", reinterpret_cast<uintptr_t>(info->tensor.map.tiled.globalAddress));
-    } else if (info->is_bulk) {
-      rj_key_hex(w, "desc_addr", info->src.global.bulk_copy_address);
+    } else if (bulk_global != nullptr) {
+      rj_key_hex(w, "desc_addr", bulk_global->global.bulk_copy_address);
     }
   }
   w.EndObject();

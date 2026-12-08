@@ -488,29 +488,122 @@ TEST(SerializeRecordRapidjson, TmaTrace_SharedSrcNoMbar) {
   EXPECT_FALSE(out.contains("desc_addr"));
 }
 
-// Bulk (non-tensor) copy between global spaces: no shared sub-objects, no
-// tensor, and desc_addr falls back to the bulk source address.
-TEST(SerializeRecordRapidjson, TmaTrace_BulkNonTensorDescAddrFromBulk) {
+// Bulk shared-to-global copy (UBLKCP.G.S, UBLKRED): the global destination
+// address is written, and desc_addr is that global address, not the shared
+// source read through the global union member.
+TEST(SerializeRecordRapidjson, TmaTrace_BulkSharedToGlobalWritesGlobalDst) {
   tma_access_t t{};
   t.header.type = MSG_TYPE_TMA_ACCESS;
   t.tma_param_size = 8;
 
   TMATransferInfo_t info{};
   info.is_bulk = true;
-  info.is_tensor = false;
-  info.src_memspace = InstrType::MemorySpace::GLOBAL;
+  info.byte_count = 128;
+  info.src_memspace = InstrType::MemorySpace::SHARED;
+  info.src.shared.data_address = 0x400;
+  info.src.shared.is_mbar_valid = false;
   info.dst_memspace = InstrType::MemorySpace::GLOBAL;
-  info.src.global.bulk_copy_address = 0x5000;
+  info.dst.global.bulk_copy_address = 0x7f0000001000ull;
 
   const TraceRecord rec = TraceRecord::create_tma_trace(testCtx(), "SASS", 0, 0, &t, &info);
   const nlohmann::json out = parseRj(rec);
   const nlohmann::json& ti = out["tma_transfer_info"];
 
-  EXPECT_EQ(ti["is_bulk"], nlohmann::json(true));
-  EXPECT_FALSE(ti.contains("dst"));
-  EXPECT_FALSE(ti.contains("src"));
+  EXPECT_EQ(ti["src"]["data_address"], nlohmann::json(0x400));
+  EXPECT_EQ(ti["dst"], nlohmann::json({{"global_address", "0x7f0000001000"}}));
   EXPECT_FALSE(ti.contains("tensor"));
-  EXPECT_EQ(out["desc_addr"], nlohmann::json("0x5000"));  // from bulk_copy_address
+  EXPECT_EQ(out["desc_addr"], nlohmann::json("0x7f0000001000"));
+}
+
+// Bulk global-to-shared copy (UBLKCP.S.G): the global source address sits next
+// to the shared destination and its mbarrier.
+TEST(SerializeRecordRapidjson, TmaTrace_BulkGlobalToSharedWritesGlobalSrc) {
+  tma_access_t t{};
+  t.header.type = MSG_TYPE_TMA_ACCESS;
+  t.tma_param_size = 8;
+
+  TMATransferInfo_t info{};
+  info.is_bulk = true;
+  info.src_memspace = InstrType::MemorySpace::GLOBAL;
+  info.src.global.bulk_copy_address = 0x7f0000002000ull;
+  info.dst_memspace = InstrType::MemorySpace::DISTRIBUTED_SHARED;
+  info.dst.shared.data_address = 0x800;
+  info.dst.shared.is_mbar_valid = true;
+  info.dst.shared.mbar_address = 0x880;
+
+  const TraceRecord rec = TraceRecord::create_tma_trace(testCtx(), "SASS", 0, 0, &t, &info);
+  const nlohmann::json out = parseRj(rec);
+  const nlohmann::json& ti = out["tma_transfer_info"];
+
+  EXPECT_EQ(ti["src"], nlohmann::json({{"global_address", "0x7f0000002000"}}));
+  EXPECT_EQ(ti["dst"]["data_address"], nlohmann::json(0x800));
+  EXPECT_EQ(ti["dst"]["mbar_address"], nlohmann::json(0x880));
+  EXPECT_EQ(out["desc_addr"], nlohmann::json("0x7f0000002000"));
+}
+
+// Bulk copy between two CTAs' shared memory: no global side, so no desc_addr.
+TEST(SerializeRecordRapidjson, TmaTrace_BulkSharedToClusterHasNoDescAddr) {
+  tma_access_t t{};
+  t.header.type = MSG_TYPE_TMA_ACCESS;
+  t.tma_param_size = 8;
+
+  TMATransferInfo_t info{};
+  info.is_bulk = true;
+  info.src_memspace = InstrType::MemorySpace::SHARED;
+  info.src.shared.data_address = 0x400;
+  info.dst_memspace = InstrType::MemorySpace::DISTRIBUTED_SHARED;
+  info.dst.shared.data_address = 0x800;
+
+  const TraceRecord rec = TraceRecord::create_tma_trace(testCtx(), "SASS", 0, 0, &t, &info);
+  const nlohmann::json out = parseRj(rec);
+
+  EXPECT_EQ(out["tma_transfer_info"]["dst"]["data_address"], nlohmann::json(0x800));
+  EXPECT_FALSE(out.contains("desc_addr"));
+}
+
+// Bulk prefetch (UBLKPF): only a global source.
+TEST(SerializeRecordRapidjson, TmaTrace_BulkPrefetchWritesGlobalSrc) {
+  tma_access_t t{};
+  t.header.type = MSG_TYPE_TMA_ACCESS;
+  t.tma_param_size = 8;
+
+  TMATransferInfo_t info{};
+  info.is_bulk = true;
+  info.is_prefetch = true;
+  info.src_memspace = InstrType::MemorySpace::GLOBAL;
+  info.src.global.bulk_copy_address = 0x7f0000005000ull;
+
+  const TraceRecord rec = TraceRecord::create_tma_trace(testCtx(), "SASS", 0, 0, &t, &info);
+  const nlohmann::json out = parseRj(rec);
+  const nlohmann::json& ti = out["tma_transfer_info"];
+
+  EXPECT_EQ(ti["src"], nlohmann::json({{"global_address", "0x7f0000005000"}}));
+  EXPECT_FALSE(ti.contains("dst"));
+  EXPECT_EQ(out["desc_addr"], nlohmann::json("0x7f0000005000"));
+}
+
+// Tensor store (UTMASTG): the global side is the tensor map; desc_addr stays
+// the tiled global tensor address.
+TEST(SerializeRecordRapidjson, TmaTrace_TensorGlobalSideIsTensorMap) {
+  tma_access_t t{};
+  t.header.type = MSG_TYPE_TMA_ACCESS;
+  t.tma_param_size = 64;
+
+  TMATransferInfo_t info{};
+  info.is_tensor = true;
+  info.src_memspace = InstrType::MemorySpace::SHARED;
+  info.src.shared.data_address = 0x400;
+  info.dst_memspace = InstrType::MemorySpace::GLOBAL;
+  info.dst.global.tensor_map_address = 0x7fffcafe0000ull;
+  info.tensor.mode = InstrType::TMALoadMode::TILED;
+  info.tensor.map.tiled.globalAddress = reinterpret_cast<void*>(0xABC000ull);
+
+  const TraceRecord rec = TraceRecord::create_tma_trace(testCtx(), "SASS", 0, 0, &t, &info);
+  const nlohmann::json out = parseRj(rec);
+  const nlohmann::json& ti = out["tma_transfer_info"];
+
+  EXPECT_EQ(ti["dst"], nlohmann::json({{"tensor_map_address", "0x7fffcafe0000"}}));
+  EXPECT_EQ(out["desc_addr"], nlohmann::json("0xabc000"));
 }
 
 TEST(SerializeRecordRapidjson, NullData_ReturnsEmpty) {

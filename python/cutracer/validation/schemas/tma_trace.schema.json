@@ -74,7 +74,7 @@
     "desc_addr": {
       "type": "string",
       "pattern": "^0x[0-9a-fA-F]+$",
-      "description": "Stable per-tensor key (hex): the parsed global tensor address (tiled) or raw bulk-copy source address. Used by downstream analyzers for dedup."
+      "description": "Stable per-tensor key (hex): the parsed global tensor address (tiled) or the global-memory address of a non-tensor bulk copy (its source or its destination, whichever side is global). Used by downstream analyzers for dedup."
     },
     "desc_raw": {
       "type": "array",
@@ -90,7 +90,7 @@
     },
     "tma_transfer_info": {
       "type": "object",
-      "description": "NVBit 1.8+ structured TMA transfer info parsed by nvbit_parse_tma_transfer_info (is_bulk/is_tensor, src/dst memory spaces and shared-memory data/mbarrier addresses, tiled tensor map). Present only when the handle parsed successfully. Nested structure is version-dependent and intentionally not constrained here."
+      "description": "NVBit 1.8+ structured TMA transfer info parsed by nvbit_parse_tma_transfer_info (is_bulk/is_tensor, src/dst memory spaces, tiled tensor map). Each side in shared memory carries its data/mbarrier addresses; a side in global memory carries global_address (the start address of a non-tensor bulk copy) or tensor_map_address (a tensor copy); older traces omit the global side. Present only when the handle parsed successfully. Nested structure is version-dependent and intentionally not constrained here."
     },
     "active_mask": {
       "type": "string",
