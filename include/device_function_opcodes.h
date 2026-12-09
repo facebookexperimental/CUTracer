@@ -37,9 +37,13 @@ class DeviceFunctionOpcodes {
   // The first id of `function`'s range, reserving `count` ids on first use;
   // nullopt when the range would not fit a non-negative int.
   std::optional<uint32_t> reserve(Function function, uint32_t count) {
-    if (const auto known = base_of(function)) return known;
+    if (const auto known = base_of(function)) {
+      return known;
+    }
     const uint64_t span = std::max<uint32_t>(count, 1);
-    if (next_ + span > static_cast<uint64_t>(std::numeric_limits<int32_t>::max()) + 1) return std::nullopt;
+    if (next_ + span > static_cast<uint64_t>(std::numeric_limits<int32_t>::max()) + 1) {
+      return std::nullopt;
+    }
     const auto base = static_cast<uint32_t>(next_);
     next_ += span;
     ranges_.emplace(base, Range{function, count});
@@ -49,16 +53,22 @@ class DeviceFunctionOpcodes {
 
   std::optional<uint32_t> base_of(Function function) const {
     const auto it = bases_.find(function);
-    if (it == bases_.end()) return std::nullopt;
+    if (it == bases_.end()) {
+      return std::nullopt;
+    }
     return it->second;
   }
 
   // The device function whose range holds `opcode_id`, or nullopt.
   std::optional<Function> function_of(uint32_t opcode_id) const {
     auto it = ranges_.upper_bound(opcode_id);
-    if (it == ranges_.begin()) return std::nullopt;
+    if (it == ranges_.begin()) {
+      return std::nullopt;
+    }
     --it;
-    if (opcode_id - it->first >= it->second.count) return std::nullopt;
+    if (opcode_id - it->first >= it->second.count) {
+      return std::nullopt;
+    }
     return it->second.function;
   }
 
@@ -72,9 +82,13 @@ class DeviceFunctionOpcodes {
   std::vector<Function> callees_of(Function root) const {
     std::vector<Function> live;
     const auto it = callees_.find(root);
-    if (it == callees_.end()) return live;
+    if (it == callees_.end()) {
+      return live;
+    }
     for (const auto& callee : it->second) {
-      if (bases_.count(callee)) live.push_back(callee);
+      if (bases_.count(callee)) {
+        live.push_back(callee);
+      }
     }
     return live;
   }

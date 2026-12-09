@@ -21,7 +21,9 @@ inline IPointType default_instrument_ipoint(InstrumentType type) {
 // The resolved position of a mode's hook. tma_trace always runs before its
 // instruction.
 inline IPointType effective_instrument_ipoint(InstrumentType type) {
-  if (type == InstrumentType::TMA_TRACE) return IPointType::BEFORE;
+  if (type == InstrumentType::TMA_TRACE) {
+    return IPointType::BEFORE;
+  }
   return resolve_instrument_ipoint(type, default_instrument_ipoint(type));
 }
 

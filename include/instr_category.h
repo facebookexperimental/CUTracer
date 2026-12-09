@@ -280,10 +280,18 @@ inline std::unordered_set<InstrCategory> parse_instr_categories(const std::strin
   std::istringstream stream(filter);
   std::string token;
   while (std::getline(stream, token, ',')) {
-    while (!token.empty() && std::isspace(static_cast<unsigned char>(token.front()))) token.erase(0, 1);
-    while (!token.empty() && std::isspace(static_cast<unsigned char>(token.back()))) token.pop_back();
-    for (char& c : token) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    if (token.empty()) continue;
+    while (!token.empty() && std::isspace(static_cast<unsigned char>(token.front()))) {
+      token.erase(0, 1);
+    }
+    while (!token.empty() && std::isspace(static_cast<unsigned char>(token.back()))) {
+      token.pop_back();
+    }
+    for (char& c : token) {
+      c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    if (token.empty()) {
+      continue;
+    }
     bool known = false;
     for (const auto& [name, category] : INSTR_CATEGORY_FILTER_NAMES) {
       if (token == name || token == RACE_INSTR_CATEGORY_PROFILE) {
@@ -291,7 +299,9 @@ inline std::unordered_set<InstrCategory> parse_instr_categories(const std::strin
         known = true;
       }
     }
-    if (!known && invalid != nullptr) invalid->push_back(token);
+    if (!known && invalid != nullptr) {
+      invalid->push_back(token);
+    }
   }
   return categories;
 }
@@ -302,7 +312,9 @@ inline std::unordered_set<InstrCategory> parse_instr_categories(const std::strin
 inline std::vector<std::string> instr_category_filter_names(const std::unordered_set<InstrCategory>& categories) {
   std::vector<std::string> names;
   for (const auto& [name, category] : INSTR_CATEGORY_FILTER_NAMES) {
-    if (categories.count(category)) names.emplace_back(name);
+    if (categories.count(category)) {
+      names.emplace_back(name);
+    }
   }
   return names;
 }
