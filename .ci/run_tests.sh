@@ -35,7 +35,10 @@ echo "Project root: $PROJECT_ROOT"
 # Use existing CUDA_HOME if set, otherwise default to /usr/local/cuda
 export CUDA_HOME="${CUDA_HOME:-/usr/local/cuda}"
 export PATH="${CUDA_HOME}/bin:$PATH"
-export LD_LIBRARY_PATH="${CUDA_HOME}/lib64:$LD_LIBRARY_PATH"
+# Keep setup-gpu.sh's forward-compatibility libraries ahead of lib64.
+if [[ "${LD_LIBRARY_PATH:-}:" != "$CUDA_HOME/compat:$CUDA_HOME/lib64:"* ]]; then
+  export LD_LIBRARY_PATH="${CUDA_HOME}/lib64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+fi
 
 # Setup Python environment
 export PYTHONPATH="$PROJECT_ROOT/python:$PYTHONPATH"
