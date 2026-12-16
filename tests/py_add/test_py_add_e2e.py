@@ -17,8 +17,8 @@ This is the Buck equivalent of the GitHub CI tests:
 
 Equivalent CLI usage::
 
-    buck2 run fbcode//triton/tools/CUTracer:cutracer -- trace \\
-        -i reg_trace,mem_trace -k triton_poi_fused --trace-format 0 \\
+    cutracer trace \\
+        -i reg_trace,mem_addr_trace -k triton_poi_fused --trace-format 0 \\
         -- python test_add.py
 
 Output Layout
@@ -104,6 +104,7 @@ from pathlib import Path
 import pkg_resources
 import zstandard
 from cutracer.runner import _build_cutracer_env, resolve_cutracer_so
+from cutracer.validation.consistency import get_trace_statistics
 
 KEEP_OUTPUT_ENV = "TEST_KEEP_OUTPUT"
 
@@ -304,6 +305,19 @@ class TestPyAddE2E(unittest.TestCase):
             f"EXIT pattern not found in {log_files[0].name}",
         )
 
+    def _assert_mixed_trace(self, path: Path) -> None:
+        stats = get_trace_statistics(path)
+        counts = stats["message_types"]
+        kinds = (
+            ("reg_info", "mem_access")
+            if stats["format"] == "text"
+            else ("reg_trace", "mem_addr_trace")
+        )
+        for kind in kinds:
+            self.assertGreater(
+                counts.get(kind, 0), 0, f"Missing {kind} in {path}: {counts}"
+            )
+
     # ------------------------------------------------------------------
     # Test: Mode 0 text format (mirrors test_trace_formats Mode 0)
     # ------------------------------------------------------------------
@@ -311,7 +325,7 @@ class TestPyAddE2E(unittest.TestCase):
     def test_trace_format_mode0_text(self):
         """Mode 0 (text) generates a valid .log trace file."""
         result, run_dir = self._run_py_add(
-            trace_format=0, instrument="reg_trace,mem_trace"
+            trace_format=0, instrument="reg_trace,mem_addr_trace"
         )
         self.assertEqual(
             result.returncode,
@@ -329,11 +343,7 @@ class TestPyAddE2E(unittest.TestCase):
             metadata["valid"],
             f"Text validation failed: {metadata['errors']}",
         )
-        self.assertGreater(
-            metadata["record_count"],
-            0,
-            "Mode 0 produced zero records",
-        )
+        self._assert_mixed_trace(log_files[0])
 
     # ------------------------------------------------------------------
     # Test: Mode 2 NDJSON format (mirrors test_trace_formats Mode 2)
@@ -342,7 +352,7 @@ class TestPyAddE2E(unittest.TestCase):
     def test_trace_format_mode2_ndjson(self):
         """Mode 2 (NDJSON) generates a valid .ndjson trace file."""
         result, run_dir = self._run_py_add(
-            trace_format=2, instrument="reg_trace,mem_trace"
+            trace_format=2, instrument="reg_trace,mem_addr_trace"
         )
         self.assertEqual(
             result.returncode,
@@ -360,11 +370,7 @@ class TestPyAddE2E(unittest.TestCase):
             metadata["valid"],
             f"JSON validation failed: {metadata['errors']}",
         )
-        self.assertGreater(
-            metadata["record_count"],
-            0,
-            "Mode 2 produced zero records",
-        )
+        self._assert_mixed_trace(ndjson_files[0])
 
     # ------------------------------------------------------------------
     # Test: Mode 1 NDJSON+Zstd format (mirrors test_trace_formats Mode 1)
@@ -373,7 +379,7 @@ class TestPyAddE2E(unittest.TestCase):
     def test_trace_format_mode1_ndjson_zstd(self):
         """Mode 1 (NDJSON+Zstd) generates a valid .ndjson.zst file."""
         result, run_dir = self._run_py_add(
-            trace_format=1, instrument="reg_trace,mem_trace"
+            trace_format=1, instrument="reg_trace,mem_addr_trace"
         )
         self.assertEqual(
             result.returncode,
@@ -404,6 +410,8 @@ class TestPyAddE2E(unittest.TestCase):
             line for line in decompressed.decode().strip().split("\n") if line.strip()
         ]
         self.assertGreater(len(lines), 0, "Decompressed file is empty")
+
+        self._assert_mixed_trace(zst_files[0])
 
         # Each line must be valid JSON with a 'type' field
         for i, line in enumerate(lines[:20]):
@@ -568,7 +576,7 @@ class TestPyAddE2E(unittest.TestCase):
 
         # --- Run Mode 0 (text) — output isolated in its own subdir ---
         result_m0, mode0_dir = self._run_py_add(
-            trace_format=0, instrument="reg_trace,mem_trace", run_label="mode0"
+            trace_format=0, instrument="reg_trace,mem_addr_trace", run_label="mode0"
         )
         self.assertEqual(
             result_m0.returncode,
@@ -580,7 +588,7 @@ class TestPyAddE2E(unittest.TestCase):
 
         # --- Run Mode 2 (NDJSON) — separate subdir, no backup needed ---
         result_m2, mode2_dir = self._run_py_add(
-            trace_format=2, instrument="reg_trace,mem_trace", run_label="mode2"
+            trace_format=2, instrument="reg_trace,mem_addr_trace", run_label="mode2"
         )
         self.assertEqual(
             result_m2.returncode,
@@ -603,13 +611,5 @@ class TestPyAddE2E(unittest.TestCase):
             f"  JSON records: {comparison['json_records']}\n"
             f"  Differences: {comparison['differences']}",
         )
-        self.assertGreater(
-            comparison["text_records"],
-            0,
-            "Cross-format test: text format has zero records",
-        )
-        self.assertGreater(
-            comparison["json_records"],
-            0,
-            "Cross-format test: JSON format has zero records",
-        )
+        self._assert_mixed_trace(log_files[0])
+        self._assert_mixed_trace(ndjson_files[0])
