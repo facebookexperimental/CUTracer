@@ -103,6 +103,10 @@ def _extract_json_stats(
                 # compare_trace_formats() validates its schema before comparison.
                 continue
 
+            # Text has one address-only record layout. Compare both generations
+            # of its JSON name as that kind, never as a memory-value record.
+            if msg_type == "mem_trace":
+                msg_type = "mem_addr_trace"
             type_counts[msg_type] = type_counts.get(msg_type, 0) + 1
             if "cta" in record:
                 unique_ctas.add(tuple(record["cta"]))
@@ -164,7 +168,7 @@ def _extract_text_stats(
             m = _MEM_HEADER_FIELDS.match(line)
             if m:
                 cx, cy, cz, warp, sass = m.groups()
-                type_counts["mem_trace"] = type_counts.get("mem_trace", 0) + 1
+                type_counts["mem_addr_trace"] = type_counts.get("mem_addr_trace", 0) + 1
                 unique_ctas.add((int(cx), int(cy), int(cz)))
                 unique_warps.add(int(warp))
                 unique_sass.add(sass.strip())

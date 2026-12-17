@@ -196,6 +196,41 @@ class CompletionConsistencyTest(BaseValidationTest):
                     self.assertEqual(result["json_records"], 1)
                     self.assertEqual(result["unique_sass_count"], 1)
 
+    def test_register_and_address_counts_match_current_and_legacy_json(self) -> None:
+        self.text_file.write_text(
+            self.text_file.read_text()
+            + "\nCTX 0x1 - kernel_launch_id 0 - CTA 0,0,0 - warp 0 - PC 16 - LDG R1, [R2];:\n"
+            + "  Memory Addresses:\n  * T00: 0x0000000000001000\n"
+        )
+        address = {
+            **self.event,
+            "type": "mem_addr_trace",
+            "trace_index": 1,
+            "opcode_id": 1,
+            "pc": "0x10",
+            "sass": "LDG R1, [R2];",
+            "addrs": [4096] * 32,
+        }
+        del address["regs"]
+        for compressed in (False, True):
+            for record in (
+                {**address, "ipoint": "B"},
+                {**address, "type": "mem_trace"},
+            ):
+                with self.subTest(compressed=compressed, kind=record["type"]):
+                    path = self._write_records([self.event, record], compressed)
+                    result = compare_trace_formats(self.text_file, path)
+                    self.assertTrue(result["consistent"], result["differences"])
+                    self.assertEqual(2, result["json_records"])
+
+        # Matching totals and SASS do not make two register records a mixed trace.
+        other = {**self.event, "sass": address["sass"], "trace_index": 1}
+        path = self._write_records([self.event, other], False)
+        result = compare_trace_formats(self.text_file, path)
+        self.assertTrue(result["record_count_match"])
+        self.assertFalse(result["consistent"])
+        self.assertIn("Type counts mismatch", result["differences"][0])
+
     def test_completion_does_not_hide_missing_instructions(self) -> None:
         self.text_file.write_text(self.text_file.read_text() * 2)
         for compressed in (False, True):
