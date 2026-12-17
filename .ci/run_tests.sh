@@ -843,7 +843,8 @@ test_py_add_with_kernel_filters() {
 
   # Ensure ALL generated kernel logs match the filter
   all_kernel_logs=$(ls kernel*.log 2>/dev/null)
-  unmatched_logs=$(echo "$all_kernel_logs" | grep -v "triton_poi_fused")
+  # An empty result is success, including in standalone vectoradd runs with set -e.
+  unmatched_logs=$(awk '!/triton_poi_fused/' <<<"$all_kernel_logs")
 
   if [ -n "$unmatched_logs" ]; then
     echo "❌ Test failed: Found kernel logs that should have been filtered out:"
@@ -1263,8 +1264,8 @@ test_unit() {
   echo "🧪 Running unit tests..."
   cd "$PROJECT_ROOT/tests/unit"
 
-  # Build and run unit tests
-  if ! make test; then
+  # Build the independent executables in parallel; the test recipe runs them in order.
+  if ! make -j"$(nproc)" test; then
     echo "❌ Unit tests failed"
     cd "$PROJECT_ROOT"
     return 1
@@ -1419,7 +1420,8 @@ maybe_build_vectoradd_smem() {
 
 case "$TEST_TYPE" in
 "build-only")
-  build_cutracer && build_vectoradd && build_vectoradd_smem && build_smem_tail
+  # The shared build step above already built cutracer.so.
+  build_vectoradd && build_vectoradd_smem && build_smem_tail
   ;;
 "vectoradd")
   maybe_build_vectoradd && test_vectoradd && test_py_add_with_kernel_filters
