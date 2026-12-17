@@ -67,13 +67,13 @@ The H100 and B200 CI workflows run on push to `main`/`develop` and on PRs to `ma
 
 | GPU workflow | Runner label | CUDA toolkit |
 |--------------|--------------|--------------|
-| [H100](../.github/workflows/test-h100.yml) | `linux-gcp-h100` | 13.0 |
+| [H100](../.github/workflows/test-h100.yml) | `linux-gcp-h100` | 13.4 |
 | [B200](../.github/workflows/test-b200.yml) | `nvidia-dgx-b200` | 13.4 |
 
 The `workflow_dispatch` trigger also exposes `test-type` (`all` / `build-only` / `vectoradd`) and `debug` (boolean) inputs for ad-hoc runs.
 
 Both workflows use the runner-provided `meta-triton` and `triton-main` uv environments and run `.ci/run_tests.sh`. The `meta-triton` lane skips Proton; the `triton-nightly` lane uses `triton-main` and includes Proton. The B200 runner label is also used by [facebookexperimental/triton](https://github.com/facebookexperimental/triton/blob/main/.github/workflows/b200.yml).
 
-The shared [GPU setup script](../.ci/setup-gpu.sh) installs the selected CUDA toolkit and test dependencies. B200 sets `CUDA_VERSION=13.4` and `INSTALL_CUDA_COMPAT=1` to install `cuda-toolkit-13-4` and `cuda-compat-13-4`, with `/usr/local/cuda-13.4/compat` first in `LD_LIBRARY_PATH`. These [forward-compatibility libraries](https://docs.nvidia.com/deploy/cuda-compatibility/forward-compatibility.html) provide CUDA 13.4 PTX JIT support with the runner's R580 host driver. The H100 entrypoint keeps its CUDA 13.0 default.
+Both workflows set `CUDA_VERSION=13.4` and `INSTALL_CUDA_COMPAT=1`. The shared [GPU setup script](../.ci/setup-gpu.sh) installs `cuda-toolkit-13-4` and `cuda-compat-13-4` and puts `/usr/local/cuda-13.4/compat` first in `LD_LIBRARY_PATH`. These [forward-compatibility libraries](https://docs.nvidia.com/deploy/cuda-compatibility/forward-compatibility.html) provide CUDA 13.4 PTX JIT support on R580 host drivers. The runner supplies PyTorch and Triton for each lane. The CUDA version reported by `torch.version.cuda` is the version used to build PyTorch, not necessarily the toolkit used to compile CUTracer.
 
-Before building CUTracer, the B200 workflow verifies the toolkit version, CUDA initialization, B200 compute capability `(10, 0)`, and GPU arithmetic. It records the loaded CUDA driver library and Driver API version, plus the PyTorch and Triton versions. The runner-provided PyTorch currently uses a CUDA 13.0 build; its build version is recorded separately from the CUDA 13.4 toolkit used to compile CUTracer. Setup logs, environment details, test logs, and traces are uploaded as artifacts with a 30-day retention period.
+Before building CUTracer, both workflows check the `nvcc` version, CUDA initialization, Driver API version, GPU model and compute capability (H100: `(9, 0)`; B200: `(10, 0)`), and GPU arithmetic. Both upload diagnostic logs and summaries, excluding full `kernel_*.log` traces. B200 also uploads setup and test logs and an environment report with the loaded driver library paths, and retains its artifacts for 30 days.

@@ -1,9 +1,8 @@
 #!/bin/bash
 # Copyright (c) Meta Platforms, Inc. and affiliates.
 #
-# Setup for the uv-based H100 and B200 runners. CUDA_VERSION selects the
-# toolkit (13.0 by default); INSTALL_CUDA_COMPAT=1 also installs the matching
-# CUDA forward-compatibility libraries for PTX JIT on an older host driver.
+# Setup for the uv-based H100 and B200 runners. Both default to CUDA 13.4
+# with matching forward-compatibility libraries for PTX JIT on R580.
 # Keep this separate from the conda-based T4 setup in .ci/setup.sh.
 #
 # Preconditions: /workspace/setup_instance.sh has already been sourced in
@@ -12,20 +11,13 @@
 #   - $PATH contains /workspace/uv_venvs/$CONDA_ENV/bin and
 #     /home/runner/.local/bin (uv lives there)
 #   - $LD_LIBRARY_PATH points at the venv's nvidia/cu13/lib etc.
-#
-# Probed on 2026-05-06 (linux-gcp-h100, NVIDIA H100 80GB, driver 580.126.09):
-#   - cuda-toolkit-13-0 install: ~75s, ~4.9 GB on /usr/local/cuda-13.0
-#   - meta-triton venv already ships PyTorch 2.13.0.dev+cu130 +
-#     Triton 3.6.0+fb.beta editable from /workspace/meta-triton, so we do
-#     NOT reinstall those.
-#   - The runner is an ephemeral k8s pod (containerd CRI), so apt installs
-#     and /usr/local/cuda-13.0 do not persist across runs.
+# Keep the runner's PyTorch and Triton packages in each venv.
 
 set -e
 
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-CUDA_VERSION="${CUDA_VERSION:-13.0}"
-INSTALL_CUDA_COMPAT="${INSTALL_CUDA_COMPAT:-0}"
+CUDA_VERSION="${CUDA_VERSION:-13.4}"
+INSTALL_CUDA_COMPAT="${INSTALL_CUDA_COMPAT:-1}"
 case "$CUDA_VERSION" in
     13.0|13.4) ;;
     *) echo "::error::Unsupported CUDA_VERSION: $CUDA_VERSION"; exit 1 ;;
