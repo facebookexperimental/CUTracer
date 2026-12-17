@@ -72,7 +72,9 @@ The H100 and B200 CI workflows run on push to `main`/`develop` and on PRs to `ma
 
 The `workflow_dispatch` trigger also exposes `test-type` (`all` / `build-only` / `vectoradd`) and `debug` (boolean) inputs for ad-hoc runs.
 
-Both workflows use the runner-provided `meta-triton` and `triton-main` uv environments and run `.ci/run_tests.sh`. The `meta-triton` lane skips Proton; the `triton-nightly` lane uses `triton-main` and includes Proton. The B200 runner label is also used by [facebookexperimental/triton](https://github.com/facebookexperimental/triton/blob/main/.github/workflows/b200.yml).
+Both workflows run the same default suite in the runner-provided `meta-triton` and `triton-main` uv environments. The B200 runner label is also used by [facebookexperimental/triton](https://github.com/facebookexperimental/triton/blob/main/.github/workflows/b200.yml).
+
+The Proton integration test is not part of `TEST_TYPE=all` or either GPU workflow. To run it separately from the repository root, use `TEST_TYPE=proton bash .ci/run_tests.sh` in an environment with Triton's Proton instrumentation backend.
 
 Both workflows set `CUDA_VERSION=13.4` and `INSTALL_CUDA_COMPAT=1`. The shared [GPU setup script](../.ci/setup-gpu.sh) installs `cuda-toolkit-13-4` and `cuda-compat-13-4` and puts `/usr/local/cuda-13.4/compat` first in `LD_LIBRARY_PATH`. These [forward-compatibility libraries](https://docs.nvidia.com/deploy/cuda-compatibility/forward-compatibility.html) provide CUDA 13.4 PTX JIT support on R580 host drivers. The runner supplies PyTorch and Triton for each lane. The CUDA version reported by `torch.version.cuda` is the version used to build PyTorch, not necessarily the toolkit used to compile CUTracer.
 

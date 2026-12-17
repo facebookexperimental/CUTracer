@@ -1,14 +1,6 @@
 name: CI Build and Test (H100)
 
-# Two H100 lanes share this workflow via matrix:
-#   - meta-triton    : runner-provided meta-triton uv venv (FB Triton 3.6.0+fb.beta).
-#                      SKIP_PROTON=1 because FB Triton lags upstream by ~100 days
-#                      and lacks proton's `backend="instrumentation", data="trace"`
-#                      API used by tests/proton_tests/. Drop SKIP_PROTON once
-#                      meta-triton catches up.
-#   - triton-nightly : runner-provided triton-main uv venv (upstream Triton main).
-#                      Proton works here.
-#
+# Both Triton lanes run the same CUTracer regression suite.
 # CUDA 13.4 and its forward-compatibility libraries provide PTX JIT on R580.
 # Use each lane's own PyTorch and Triton builds, independent of the toolkit.
 
@@ -64,11 +56,9 @@ jobs:
         include:
           - lane: meta-triton
             conda_env: meta-triton
-            skip_proton: "1"
             expect_fb_fork: "1"
           - lane: triton-nightly
             conda_env: triton-main
-            skip_proton: "0"
             expect_fb_fork: "0"
     env:
       # CONDA_ENV is a misnomer inherited from the runner's bootstrap
@@ -192,7 +182,6 @@ jobs:
           # The uv venv is already active via GITHUB_ENV from the earlier
           # step, so the script just inherits it.
           SKIP_CONDA: 1
-          SKIP_PROTON: ${{ matrix.skip_proton }}
           DEBUG: ${{ github.event.inputs.debug == 'true' && '1' || '0' }}
         run: bash .ci/run_tests.sh
 
