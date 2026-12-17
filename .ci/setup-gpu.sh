@@ -27,9 +27,12 @@ case "$INSTALL_CUDA_COMPAT" in
     *) echo "::error::INSTALL_CUDA_COMPAT must be 0 or 1"; exit 1 ;;
 esac
 CUDA_ROOT="/usr/local/cuda-${CUDA_VERSION}"
-CUDA_PACKAGES=("cuda-toolkit-${CUDA_VERSION//./-}")
+CUDA_SUFFIX="${CUDA_VERSION//./-}"
+# nvcc pulls in the development headers, static CUDA runtime and driver stubs.
+# CUTracer also needs cuobjdump for symbol checks and nvdisasm for NVBit.
+CUDA_PACKAGES=("cuda-nvcc-$CUDA_SUFFIX" "cuda-cuobjdump-$CUDA_SUFFIX" "cuda-nvdisasm-$CUDA_SUFFIX")
 if [ "$INSTALL_CUDA_COMPAT" = "1" ]; then
-    CUDA_PACKAGES+=("cuda-compat-${CUDA_VERSION//./-}")
+    CUDA_PACKAGES+=("cuda-compat-$CUDA_SUFFIX")
 fi
 
 # Sanity: SETUP_SCRIPT must have been sourced upstream.
@@ -47,36 +50,28 @@ echo "uv:          $(command -v uv) ($(uv --version))"
 echo "python:      $(command -v python) ($(python -V 2>&1))"
 
 # ─────────────────────────────────────────────────────────────────────
-# 1. apt: zstd CLI + libzstd-dev + GoogleTest
-#    run_tests.sh's trace verification uses `zstd -d` to inspect
-#    compressed traces, and CUTracer compression code links libzstd.
-#    libzstd.so.1 is preinstalled but no -dev headers and no CLI.
+# 1. Register the NVIDIA repository before refreshing apt so the CUDA tools
+#    and the compression and test dependencies share a single install.
 # ─────────────────────────────────────────────────────────────────────
-echo "::group::apt: compression and unit-test dependencies"
-sudo apt-get update -y
-sudo apt-get install -y --no-install-recommends bc zstd libzstd-dev libgtest-dev
-echo "::endgroup::"
-
-# ─────────────────────────────────────────────────────────────────────
-# 2. apt: the requested CUDA toolkit and optional compatibility libraries.
-#    The NVIDIA cuda apt repo is not preconfigured on this k8s pod
-#    image, so add the keyring deb (also writes
-#    /etc/apt/sources.list.d/cuda-ubuntu2404-x86_64.list) every job.
-#    The runner-provided PyTorch build may target a different CUDA minor
-#    version. Record its build version separately from the selected toolkit.
-# ─────────────────────────────────────────────────────────────────────
-echo "::group::apt: ${CUDA_PACKAGES[*]}"
+echo "::group::apt: build and test dependencies (${CUDA_PACKAGES[*]})"
 KEYRING_URL=https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/cuda-keyring_1.1-1_all.deb
 KEYRING_DEB="${TMPDIR:-/tmp}/cuda-keyring.deb"
 curl -fsSL -o "$KEYRING_DEB" "$KEYRING_URL"
 sudo dpkg -i "$KEYRING_DEB"
 sudo apt-get update -y
-sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${CUDA_PACKAGES[@]}"
+sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    bc zstd libzstd-dev libgtest-dev "${CUDA_PACKAGES[@]}"
+for tool in nvcc ptxas nvlink bin2c cuobjdump nvdisasm; do
+    if [ ! -x "$CUDA_ROOT/bin/$tool" ]; then
+        echo "::error::Missing CUDA tool: $CUDA_ROOT/bin/$tool"
+        exit 1
+    fi
+done
 "$CUDA_ROOT/bin/nvcc" --version
 echo "::endgroup::"
 
 # ─────────────────────────────────────────────────────────────────────
-# 3. cutracer Python package (with the clp extra that test_query_cli_clp.py
+# 2. cutracer Python package (with the clp extra that test_query_cli_clp.py
 #    needs and the test extra the Python unit tests import) + pandas (used
 #    by run_tests.sh).
 #    With SKIP_CONDA=1, run_tests.sh skips its own pip block, so we
@@ -88,7 +83,7 @@ uv pip install -e "$PROJECT_ROOT/python[clp,test]"
 echo "::endgroup::"
 
 # ─────────────────────────────────────────────────────────────────────
-# 4. Persist CUDA env to subsequent workflow steps.
+# 3. Persist CUDA env to subsequent workflow steps.
 #    GITHUB_ENV / GITHUB_PATH are GitHub Actions' magic files; lines
 #    appended to them get exported to every later step in the same job.
 #    No-op when run outside Actions (those vars are unset).

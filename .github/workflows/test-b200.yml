@@ -116,7 +116,7 @@ jobs:
           assert expect_fb == ("fb" in triton.__version__), "Triton lane mismatch"
           PY
 
-      - name: Install CUDA toolkit, compatibility libraries, and test dependencies
+      - name: Install CUDA build and tracing tools, compatibility libraries, and test dependencies
         run: bash .ci/setup-gpu.sh 2>&1 | tee "$CI_OUTPUT_DIR/logs/setup.log"
 
       - name: Verify CUDA toolchain and B200 runtime
@@ -172,6 +172,7 @@ jobs:
 
       - name: Build CUTracer and run tests
         env:
+          ARCH: sm_100
           TEST_TYPE: ${{ inputs.test-type || 'all' }}
           DEBUG: ${{ inputs.debug && '1' || '0' }}
           TIMEOUT: 60
