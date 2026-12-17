@@ -97,8 +97,8 @@ What you can do
 Install
   Nightly CLI (matches a cutracer.so built from main):
     pip install --pre cutracer
-  Stable CLI (build cutracer.so from the matching tag, e.g. v0.3.0):
-    pip install cutracer==0.3.0
+  Stable CLI (build cutracer.so from the matching tag, v<version>):
+    pip install cutracer==<version>
   From a source checkout: `cd python && pip install .`
     (CLP traces, x86_64 only: pip install 'cutracer[clp]')
   cutracer.so is required by `trace` and is not in the wheel:

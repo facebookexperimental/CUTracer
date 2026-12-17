@@ -14,7 +14,8 @@ The skills it routes to carry the procedures.
 ## Check the setup
 
 1. Check that `cutracer --help` runs.
-   If it is not installed, install the CLI from PyPI, in a virtual environment: `pip install --pre cutracer`.
+   If it is not installed and your organization provides a build (a package manager, or a prebuilt build that bundles `cutracer.so`), install that one.
+   Otherwise install the CLI from PyPI, in a virtual environment: `pip install --pre cutracer`.
    `cutracer --help` lists the subcommands; run `cutracer <subcommand> --help` before using a flag.
    The installed CLI is the reference for commands and flags, not these skills.
 2. Make sure `cutracer.so` is available for the subcommands that need it:
@@ -28,7 +29,7 @@ The skills it routes to carry the procedures.
    The PyPI package does not include it; build it from the CUTracer source as the Installation section of the repository's [readme](https://github.com/facebookexperimental/CUTracer/blob/main/readme.md) describes.
    The result is `lib/cutracer.so`: pass `--cutracer-so <path>/lib/cutracer.so`, or run from the source root, where `./lib/cutracer.so` is found.
    Some installs bundle it; `cutracer trace` reports when it cannot find it.
-   The commands in these skills omit `--cutracer-so`; add it to every `trace`, `stress`, and `reduce` command.
+   The commands in these skills omit `--cutracer-so`; add it to `trace`, `stress`, and `reduce` commands only when your install does not bundle `cutracer.so`.
 3. Identify the platform.
    `nvidia-smi` succeeds on NVIDIA; `rocminfo` succeeds on AMD.
    On AMD, CUTracer cannot capture traces.
