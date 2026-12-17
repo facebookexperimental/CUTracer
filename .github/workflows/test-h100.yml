@@ -9,9 +9,8 @@ name: CI Build and Test (H100)
 #   - triton-nightly : runner-provided triton-main uv venv (upstream Triton main).
 #                      Proton works here.
 #
-# Both lanes share runner (linux-gcp-h100), cu130 PyTorch, .ci/setup-h100.sh,
-# .ci/run_tests.sh + SKIP_CONDA=1. fail-fast: false so one lane's failure
-# doesn't cancel the other (canary visibility).
+# CUDA 13.4 and its forward-compatibility libraries provide PTX JIT on R580.
+# Use each lane's own PyTorch and Triton builds, independent of the toolkit.
 
 on:
   push:
@@ -53,10 +52,7 @@ permissions:
 
 jobs:
   build-and-test-h100:
-    # Override the auto-generated matrix job name. Default would be
-    # "build-and-test-h100 (meta-triton, meta-triton, 1, 1)" — all four
-    # matrix keys concatenated. We only want the lane name in the UI.
-    name: build-and-test-h100 (${{ matrix.lane }})
+    name: build-and-test-h100 (${{ matrix.lane }}, CUDA 13.4)
     if: github.repository_owner == 'facebookexperimental'
     runs-on: [linux-gcp-h100]
     timeout-minutes: 60
@@ -79,6 +75,8 @@ jobs:
       # script — it's actually the uv venv name under /workspace/uv_venvs/.
       CONDA_ENV: ${{ matrix.conda_env }}
       SETUP_SCRIPT: /workspace/setup_instance.sh
+      CUDA_VERSION: "13.4"
+      INSTALL_CUDA_COMPAT: "1"
 
     steps:
       - name: Checkout repository
@@ -119,11 +117,7 @@ jobs:
           } >> "$GITHUB_ENV"
           echo "Active venv: $VIRTUAL_ENV"
 
-      - name: Verify Triton (which version are we actually testing?)
-        # Cheap sanity check before paying for cuda-toolkit-13-0. If a lane
-        # ever activates the wrong venv (e.g. meta-triton runs upstream
-        # Triton, or triton-nightly runs the FB fork), fail loud here
-        # before wasting 75s on apt + tens of minutes on tests.
+      - name: Verify Triton lane before installing the toolkit
         env:
           EXPECT_FB_FORK: ${{ matrix.expect_fb_fork }}
         run: |
@@ -158,11 +152,35 @@ jobs:
               print("::warning::TRITONBENCH_TRITON_COMMIT_HASH unset; runner image may not have been built with tritonbench install.sh")
           PY
 
-      - name: Setup H100 environment (apt + CUDA + cutracer pip)
-        # Installs zstd + cuda-toolkit-13-0 via apt, then `uv pip install`
-        # cutracer's Python package. Appends CUDA_HOME / PATH / LD_LIBRARY_PATH
-        # for /usr/local/cuda-13.0 to $GITHUB_ENV / $GITHUB_PATH.
+      - name: Install CUDA toolkit, compatibility libraries, and test dependencies
         run: bash .ci/setup-h100.sh
+
+      - name: Verify CUDA toolchain and H100 runtime
+        run: |
+          python - <<'PY'
+          import ctypes
+          import os
+          import subprocess
+          import torch
+
+          version = os.environ["CUDA_VERSION"]
+          nvcc = subprocess.check_output(["nvcc", "--version"], text=True)
+          assert f"release {version}," in nvcc, nvcc
+          cuda = ctypes.CDLL("libcuda.so.1")
+          status = cuda.cuInit(0)
+          assert status == 0, f"cuInit failed: {status}"
+          driver_api = ctypes.c_int()
+          assert cuda.cuDriverGetVersion(ctypes.byref(driver_api)) == 0
+          major, minor = map(int, version.split("."))
+          print(f"CUDA toolkit: {version}, Driver API: {driver_api.value}, PyTorch build CUDA: {torch.version.cuda}")
+          assert driver_api.value >= major * 1000 + minor * 10, driver_api.value
+          assert torch.cuda.is_available(), "CUDA is unavailable to PyTorch"
+          device = torch.cuda.get_device_name(0)
+          capability = torch.cuda.get_device_capability(0)
+          assert "H100" in device and capability == (9, 0), (device, capability)
+          values = torch.arange(1024, dtype=torch.float32, device="cuda")
+          torch.testing.assert_close((values + values).cpu(), torch.arange(1024, dtype=torch.float32) * 2)
+          PY
 
       - name: Run tests
         env:
@@ -182,7 +200,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: test-artifacts-h100-cuda13.0-${{ matrix.lane }}
+          name: test-artifacts-h100-cuda${{ env.CUDA_VERSION }}-${{ matrix.lane }}
           # Keep diagnostic logs and summaries. kernel_*.log files are full traces.
           path: |
             tests/**/*.log
