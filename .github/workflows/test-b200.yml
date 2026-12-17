@@ -53,12 +53,9 @@ jobs:
         include:
           - lane: meta-triton
             conda_env: meta-triton
-            # Match H100's Proton policy for the FB Triton environment.
-            skip_proton: "1"
             expect_fb_fork: "1"
           - lane: triton-nightly
             conda_env: triton-main
-            skip_proton: "0"
             expect_fb_fork: "0"
     env:
       CONDA_ENV: ${{ matrix.conda_env }}
@@ -180,7 +177,6 @@ jobs:
           TIMEOUT: 60
           INSTALL_THIRD_PARTY: 1
           SKIP_CONDA: 1
-          SKIP_PROTON: ${{ matrix.skip_proton }}
         run: bash .ci/run_tests.sh 2>&1 | tee "$CI_OUTPUT_DIR/logs/tests.log"
 
       - name: Upload test artifacts
