@@ -521,12 +521,24 @@ test_vectoradd() {
   return 0
 }
 
-# Function to test trace formats (mode 0 and mode 2)
+# Limit the match at the source and consume all formatter output. Closing
+# either pipe early with head can produce spurious broken-pipe errors in CI.
+preview_trace_records() {
+  local file=$1 kind record
+  for kind in reg_trace mem_addr_trace; do
+    record=$(grep -aFm1 "\"type\":\"$kind\"" "$file") || continue
+    echo "       First $kind record (formatted):"
+    python3 -m json.tool <<<"$record" | sed -n '1,20s/^/         /p'
+  done
+}
+
+# Test combined register and memory-address tracing in all three formats.
 test_trace_formats() {
+  local instruments=reg_trace,mem_addr_trace
   echo "🧪 Testing all trace formats (Unified TraceWriter Implementation)..."
-  echo "   Testing with combined instrumentation: reg_trace + mem_trace"
+  echo "   Testing with combined instrumentation: $instruments"
   echo "   Testing with PT2 compiled kernel filter: triton_poi_fused"
-  cd "$PROJECT_ROOT/tests/py_add"
+  cd "$PROJECT_ROOT/tests/py_add" || return 1
 
   # Initialize result tracking variables
   local mode0_status="pending"
@@ -555,7 +567,7 @@ test_trace_formats() {
 
   if ! cutracer trace \
        --cutracer-so "$PROJECT_ROOT/lib/cutracer.so" \
-       -i reg_trace,mem_trace \
+       -i "$instruments" \
        -k triton_poi_fused \
        --trace-format 0 \
        -- python ./test_add.py >mode0_run.log 2>&1; then
@@ -572,13 +584,13 @@ test_trace_formats() {
 
       # Validate using Python module
       echo "    🔍 Validating text format..."
-      if python3 -m cutracer validate "$mode0_file" --format text >mode0_validation.log 2>&1; then
+      if cutracer validate "$mode0_file" --format text >mode0_validation.log 2>&1; then
         mode0_status="passed"
 
         # Count reg_trace records (CTX lines without "kernel_launch_id")
         mode0_reg_count=$(grep "^CTX" "$mode0_file" | grep -v "kernel_launch_id" | wc -l | tr -d '[:space:]')
 
-        # Count mem_trace records (lines with "Memory Addresses:")
+        # Count mem_addr_trace records (lines with "Memory Addresses:")
         mode0_mem_count=$(grep -ac "Memory Addresses:" "$mode0_file" 2>/dev/null | tr -d '[:space:]')
 
         # Total count
@@ -587,7 +599,7 @@ test_trace_formats() {
         echo "    ✅ Mode 0 validation passed"
         echo "       📊 Record breakdown:"
         echo "          reg_trace:  $mode0_reg_count records"
-        echo "          mem_trace:  $mode0_mem_count records"
+        echo "          mem_addr_trace:  $mode0_mem_count records"
         echo "          Total:      $mode0_total_count records"
         echo "       File size: $(stat -f%z "$mode0_file" 2>/dev/null || stat -c%s "$mode0_file") bytes"
       else
@@ -608,7 +620,7 @@ test_trace_formats() {
 
   if ! CUTRACER_TRACE_FORMAT=2 \
        CUDA_INJECTION64_PATH="$PROJECT_ROOT/lib/cutracer.so" \
-       CUTRACER_INSTRUMENT=reg_trace,mem_trace \
+       CUTRACER_INSTRUMENT="$instruments" \
        KERNEL_FILTERS=triton_poi_fused \
        python ./test_add.py >mode2_run.log 2>&1; then
     echo "    ❌ Mode 2 execution failed"
@@ -624,29 +636,22 @@ test_trace_formats() {
 
       # Validate using Python module
       echo "    🔍 Validating JSON format..."
-      if python3 -m cutracer validate "$mode2_file" --format json >mode2_validation.log 2>&1; then
+      if cutracer validate "$mode2_file" --format json >mode2_validation.log 2>&1; then
         mode2_status="passed"
 
         # Count each trace type separately (note: JSON has no spaces after colons)
         mode2_reg_count=$(grep -ac '"type":"reg_trace"' "$mode2_file" 2>/dev/null | tr -d '[:space:]')
-        mode2_mem_count=$(grep -ac '"type":"mem_trace"' "$mode2_file" 2>/dev/null | tr -d '[:space:]')
+        mode2_mem_count=$(grep -ac '"type":"mem_addr_trace"' "$mode2_file" 2>/dev/null | tr -d '[:space:]')
         mode2_total_count=$((mode2_reg_count + mode2_mem_count))
 
         echo "    ✅ Mode 2 validation passed"
         echo "       📊 Record breakdown:"
         echo "          reg_trace:  $mode2_reg_count records"
-        echo "          mem_trace:  $mode2_mem_count records"
+        echo "          mem_addr_trace:  $mode2_mem_count records"
         echo "          Total:      $mode2_total_count records"
         echo "       File size: $(stat -f%z "$mode2_file" 2>/dev/null || stat -c%s "$mode2_file") bytes"
 
-        # Show first record of each type (formatted)
-        echo "       First reg_trace record (formatted):"
-        grep -a '"type":"reg_trace"' "$mode2_file" | head -1 | python3 -m json.tool | head -20 | sed 's/^/         /'
-
-        if [ "$mode2_mem_count" -gt 0 ]; then
-          echo "       First mem_trace record (formatted):"
-          grep -a '"type":"mem_trace"' "$mode2_file" | head -1 | python3 -m json.tool | head -20 | sed 's/^/         /'
-        fi
+        preview_trace_records "$mode2_file"
       else
         echo "    ❌ Mode 2 validation failed"
         echo "    === Validation errors ==="
@@ -665,7 +670,7 @@ test_trace_formats() {
 
   if ! CUTRACER_TRACE_FORMAT=1 \
        CUDA_INJECTION64_PATH="$PROJECT_ROOT/lib/cutracer.so" \
-       CUTRACER_INSTRUMENT=reg_trace,mem_trace \
+       CUTRACER_INSTRUMENT="$instruments" \
        KERNEL_FILTERS=triton_poi_fused \
        python ./test_add.py >mode1_run.log 2>&1; then
     echo "    ❌ Mode 1 execution failed"
@@ -703,28 +708,21 @@ test_trace_formats() {
 
         # Validate decompressed JSON
         echo "    🔍 Validating JSON format..."
-        if python3 -m cutracer validate mode1_decompressed.ndjson --format json >mode1_validation.log 2>&1; then
+        if cutracer validate mode1_decompressed.ndjson --format json >mode1_validation.log 2>&1; then
           mode1_status="passed"
 
           # Count each trace type separately
           mode1_reg_count=$(grep -ac '"type":"reg_trace"' mode1_decompressed.ndjson 2>/dev/null | tr -d '[:space:]')
-          mode1_mem_count=$(grep -ac '"type":"mem_trace"' mode1_decompressed.ndjson 2>/dev/null | tr -d '[:space:]')
+          mode1_mem_count=$(grep -ac '"type":"mem_addr_trace"' mode1_decompressed.ndjson 2>/dev/null | tr -d '[:space:]')
           mode1_total_count=$((mode1_reg_count + mode1_mem_count))
 
           echo "    ✅ Mode 1 validation passed"
           echo "       📊 Record breakdown:"
           echo "          reg_trace:  $mode1_reg_count records"
-          echo "          mem_trace:  $mode1_mem_count records"
+          echo "          mem_addr_trace:  $mode1_mem_count records"
           echo "          Total:      $mode1_total_count records"
 
-          # Show first record of each type (formatted)
-          echo "       First reg_trace record (formatted):"
-          grep -a '"type":"reg_trace"' mode1_decompressed.ndjson | head -1 | python3 -m json.tool | head -20 | sed 's/^/         /'
-
-          if [ "$mode1_mem_count" -gt 0 ]; then
-            echo "       First mem_trace record (formatted):"
-            grep -a '"type":"mem_trace"' mode1_decompressed.ndjson | head -1 | python3 -m json.tool | head -20 | sed 's/^/         /'
-          fi
+          preview_trace_records mode1_decompressed.ndjson
         else
           echo "    ❌ Mode 1 validation failed"
           echo "    === Validation errors ==="
@@ -739,72 +737,26 @@ test_trace_formats() {
   echo ""
   echo "  🔄 Validating cross-format consistency..."
 
-  if [ "$mode0_status" = "passed" ] && [ "$mode2_status" = "passed" ]; then
-    # Assume cross-validation will pass, set to failed if any check fails
+  if [[ $mode0_status == passed && $mode1_status == passed && $mode2_status == passed ]]; then
     cross_validation_status="passed"
-
-    # Compare record counts by type
-    echo "    📊 Comparing record counts..."
     echo "       Mode 0 breakdown: reg=$mode0_reg_count, mem=$mode0_mem_count, total=$mode0_total_count"
+    echo "       Mode 1 breakdown: reg=$mode1_reg_count, mem=$mode1_mem_count, total=$mode1_total_count"
     echo "       Mode 2 breakdown: reg=$mode2_reg_count, mem=$mode2_mem_count, total=$mode2_total_count"
-    echo ""
 
-    # Compare total counts (no tolerance - must be exact match)
-    if [ "$mode0_total_count" -gt 0 ]; then
-      local diff=$((mode2_total_count - mode0_total_count))
-
-      echo "       Total difference: $diff (no tolerance - exact match required)"
-
-      if [ "$diff" -eq 0 ]; then
-        echo "    ✅ Total record counts are consistent"
-      else
-        echo "    ❌ ERROR: Total record count difference ($diff) - exact match required"
-        cross_validation_status="failed"
-      fi
-    else
-      echo "    ❌ ERROR: Mode 0 has zero records, cannot compare"
+    # Equal totals can hide a missing instrument, even when all formats agree.
+    if (( mode0_reg_count <= 0 || mode0_mem_count <= 0 ||
+          mode1_reg_count <= 0 || mode1_mem_count <= 0 ||
+          mode2_reg_count <= 0 || mode2_mem_count <= 0 )); then
+      echo "    ❌ ERROR: Every format must contain both reg_trace and mem_addr_trace records"
+      cross_validation_status="failed"
+    elif (( mode0_reg_count != mode2_reg_count || mode0_mem_count != mode2_mem_count ||
+            mode1_reg_count != mode2_reg_count || mode1_mem_count != mode2_mem_count )); then
+      echo "    ❌ ERROR: Record counts must match exactly for each trace type across all formats"
       cross_validation_status="failed"
     fi
 
-    # Compare reg_trace counts separately (no tolerance - exact match)
-    echo ""
-    echo "    🔍 Detailed comparison by trace type:"
-    if [ "$mode0_reg_count" -gt 0 ] && [ "$mode2_reg_count" -gt 0 ]; then
-      local reg_diff=$((mode2_reg_count - mode0_reg_count))
-
-      echo "       reg_trace: mode0=$mode0_reg_count, mode2=$mode2_reg_count, diff=$reg_diff"
-      if [ "$reg_diff" -eq 0 ]; then
-        echo "       ✅ reg_trace counts consistent"
-      else
-        echo "       ❌ ERROR: reg_trace difference ($reg_diff) - exact match required"
-        cross_validation_status="failed"
-      fi
-    else
-      echo "       ⚠️  reg_trace: Cannot compare (one or both modes have 0 records)"
-    fi
-
-    # Compare mem_trace counts separately (no tolerance - exact match)
-    if [ "$mode0_mem_count" -gt 0 ] && [ "$mode2_mem_count" -gt 0 ]; then
-      local mem_diff=$((mode2_mem_count - mode0_mem_count))
-
-      echo "       mem_trace: mode0=$mode0_mem_count, mode2=$mode2_mem_count, diff=$mem_diff"
-      if [ "$mem_diff" -eq 0 ]; then
-        echo "       ✅ mem_trace counts consistent"
-      else
-        echo "       ❌ ERROR: mem_trace difference ($mem_diff) - exact match required"
-        cross_validation_status="failed"
-      fi
-    elif [ "$mode0_mem_count" -eq 0 ] && [ "$mode2_mem_count" -eq 0 ]; then
-      echo "       ℹ️  mem_trace: Both modes have 0 records (no mem_trace data)"
-    else
-      echo "       ❌ ERROR: mem_trace: Inconsistent (mode0=$mode0_mem_count, mode2=$mode2_mem_count)"
-      cross_validation_status="failed"
-    fi
-
-    # Run comprehensive comparison using Python module
-    echo ""
     echo "    🔍 Running comprehensive format comparison..."
-    if python3 -m cutracer compare "$mode0_file" "$mode2_file" >compare_result.log 2>&1; then
+    if cutracer compare "$mode0_file" "$mode2_file" >compare_result.log 2>&1; then
       echo "    ✅ Format comparison passed"
     else
       echo "    ❌ ERROR: Format comparison failed:"
@@ -816,29 +768,8 @@ test_trace_formats() {
     cross_validation_status="skipped"
   fi
 
-  # Add Mode 1 to cross-validation if passed
-  if [ "$mode1_status" = "passed" ]; then
-    echo ""
-    echo "  🔄 Validating Mode 1 vs Mode 2 consistency..."
-    echo "     Mode 1 breakdown: reg=$mode1_reg_count, mem=$mode1_mem_count, total=$mode1_total_count"
-    echo "     Mode 2 breakdown: reg=$mode2_reg_count, mem=$mode2_mem_count, total=$mode2_total_count"
-
-    if [ "$mode1_total_count" -eq "$mode2_total_count" ]; then
-      echo "     ✅ Mode 1 and Mode 2 record counts match"
-    else
-      echo "     ❌ ERROR: Mode 1 vs Mode 2 record count mismatch (mode1=$mode1_total_count, mode2=$mode2_total_count) - exact match required"
-      cross_validation_status="failed"
-    fi
-
-    # Compare by type
-    if [ "$mode1_reg_count" -eq "$mode2_reg_count" ] && [ "$mode1_mem_count" -eq "$mode2_mem_count" ]; then
-      echo "     ✅ reg_trace and mem_trace counts match between Mode 1 and Mode 2"
-    else
-      echo "     ❌ ERROR: Type-specific counts differ between Mode 1 and Mode 2 (reg: mode1=$mode1_reg_count vs mode2=$mode2_reg_count, mem: mode1=$mode1_mem_count vs mode2=$mode2_mem_count) - exact match required"
-      cross_validation_status="failed"
-    fi
-
-    # Calculate and display compression statistics
+  # Calculate and display compression statistics for the two NDJSON modes.
+  if [[ $mode1_status == passed && $mode2_status == passed ]]; then
     if [ -n "$mode1_file" ] && [ -n "$mode2_file" ]; then
       local mode1_size=$(stat -c%s "$mode1_file" 2>/dev/null || stat -f%z "$mode1_file")
       local mode2_size=$(stat -c%s "$mode2_file" 2>/dev/null || stat -f%z "$mode2_file")
