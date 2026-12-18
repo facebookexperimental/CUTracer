@@ -23,7 +23,7 @@ jobs:
         strategy:
             fail-fast: false
             matrix:
-                cuda_version: ["12.8", "13.2"]
+                cuda_version: ["13.2", "13.4", "13.5"]
 
         steps:
             - name: Checkout code
@@ -56,12 +56,18 @@ jobs:
                   fi
                   echo "✅ Install script completed successfully."
 
-                  # Verify nvcc exists
-                  if [ -f "/tmp/test-cuda-install/cuda/bin/nvcc" ]; then
-                    echo "✅ nvcc binary found"
-                    /tmp/test-cuda-install/cuda/bin/nvcc --version
-                  else
-                    echo "⚠️ nvcc not found (expected in toolkit-only install)"
+                  for lib in libcublas libcublasLt libcudnn; do
+                    if [[ ! -f "/tmp/test-cuda-install/cuda/lib64/${lib}.so" ]]; then
+                      echo "::error::Missing or broken ${lib}.so"
+                      exit 1
+                    fi
+                  done
+
+                  nvcc_version=$(/tmp/test-cuda-install/cuda/bin/nvcc --version)
+                  echo "$nvcc_version"
+                  if [[ "$nvcc_version" != *"release ${{ matrix.cuda_version }},"* ]]; then
+                    echo "::error::Expected nvcc for CUDA ${{ matrix.cuda_version }}"
+                    exit 1
                   fi
 
             - name: Upload debug log

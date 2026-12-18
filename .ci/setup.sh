@@ -6,7 +6,7 @@
 set -e
 
 # Default values
-export CUDA_VERSION=${CUDA_VERSION:-"12.8"}
+export CUDA_VERSION=${CUDA_VERSION:-"13.4"}
 export DEBUG=${DEBUG:-"0"}
 export CONDA_ENV=${CONDA_ENV:-"cutracer"}
 

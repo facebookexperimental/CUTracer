@@ -1,7 +1,7 @@
 #!/bin/bash
 # Copyright (c) Meta Platforms, Inc. and affiliates.
-# Usage: CUDA_INSTALL_PREFIX=$HOME/opt ./install_cuda.sh 12.8
-#        TARGETARCH=aarch64 CUDA_INSTALL_PREFIX=/opt ./install_cuda.sh 12.8
+# Usage: CUDA_INSTALL_PREFIX=$HOME/opt ./install_cuda.sh 13.4
+#        TARGETARCH=aarch64 CUDA_INSTALL_PREFIX=/opt ./install_cuda.sh 13.4
 #
 # Notice: Part of this script is synced with https://github.com/pytorch/pytorch/blob/main/.ci/docker/common/install_cuda.sh
 #
@@ -32,7 +32,7 @@ echo "🚀 ===== CUDA Installation Script Started ====="
 # Basic settings
 CUDA_INSTALL_PREFIX=${CUDA_INSTALL_PREFIX:-$HOME/opt}
 CUDA_INSTALL_PREFIX=${CUDA_INSTALL_PREFIX%/}
-CUDA_VERSION=${CUDA_VERSION:-12.8}
+CUDA_VERSION=${1-${CUDA_VERSION:-13.4}}
 NVSHMEM_VERSION=${NVSHMEM_VERSION:-3.8.0}
 CUDA_CUPTI_VERSION=${CUDA_CUPTI_VERSION:-13.5.25}
 INSTALL_NCCL=${INSTALL_NCCL:-1}
@@ -48,59 +48,34 @@ echo "NCCL_VERSION=${NCCL_VERSION}"
 
 # Version configuration using associative arrays
 declare -A CUDA_FULL_VERSION=(
-  ["12.6"]="12.6.3"
-  ["12.8"]="12.8.1"
-  ["12.9"]="12.9.1"
-  ["13.0"]="13.0.3"
   ["13.2"]="13.2.2"
   ["13.4"]="13.4.3"
-  ["13.5"]="13.5.0"
+  ["13.5"]="13.5.1"
 )
 
 declare -A CUDA_RUNFILE=(
-  ["12.6"]="cuda_12.6.3_560.35.05_linux"
-  ["12.8"]="cuda_12.8.1_570.124.06_linux"
-  ["12.9"]="cuda_12.9.1_575.57.08_linux"
-  ["13.0"]="cuda_13.0.3_580.126.20_linux"
   ["13.2"]="cuda_13.2.2_595.71.05_linux"
-  # 13.4.3 runfile carries no driver suffix; NVIDIA published it after
-  # upstream wired 13.4 to the preview network repo (runfile URL verified).
+  # Starting with 13.4, the toolkit runfile no longer bundles the driver.
   ["13.4"]="cuda_13.4.3_linux"
-  # 13.5.0 runfile likewise carries no driver suffix, since the driver is no
-  # longer bundled with the toolkit from 13.4 on (runfile URL verified).
-  ["13.5"]="cuda_13.5.0_linux"
+  ["13.5"]="cuda_13.5.1_linux"
 )
 
 declare -A CUDNN_VERSIONS=(
-  ["12.6"]="9.10.2.21"
-  ["12.8"]="9.28.1.4"
-  ["12.9"]="9.28.1.4"
-  ["13.0"]="9.26.0.51"
-  ["13.2"]="9.28.1.4"
-  ["13.4"]="9.28.1.4"
-  ["13.5"]="9.28.1.4"
+  ["13.2"]="9.29.0.40"
+  ["13.4"]="9.29.0.40"
+  ["13.5"]="9.29.0.40"
 )
 
-declare -A CUDA_MAJOR=(
-  ["12.6"]="12"
-  ["12.8"]="12"
-  ["12.9"]="12"
-  ["13.0"]="13"
-  ["13.2"]="13"
-  ["13.4"]="13"
-  ["13.5"]="13"
+# Only override the toolkit's cuBLAS where PyTorch installs a separate patch.
+declare -A CUBLAS_VERSIONS=(
+  ["13.2"]="13.4.3.11"
+  ["13.4"]="13.8.1.7"
 )
 
 # Create temporary directory
 USER_TMPDIR="/tmp/${USER}/cuda_install"
 mkdir -p "${USER_TMPDIR}"
 export TMPDIR="${USER_TMPDIR}"
-
-# USER_TMPDIR persists across runs, so drop the CUPTI marker from any previous
-# run up front. install_cupti_headers only runs for CUDA 13.x, and the summary
-# keys off this file; without clearing it a later non-13.x run would report a
-# stale "CUPTI ... (headers)" line it never installed.
-rm -f "${USER_TMPDIR}/cupti_version.txt"
 
 # Error handling function
 function error_exit {
@@ -112,6 +87,11 @@ function error_exit {
   touch "${USER_TMPDIR}/error_occurred"
   exit 1
 }
+
+if [[ -z "$CUDA_VERSION" || -z "${CUDA_FULL_VERSION[$CUDA_VERSION]}" ]]; then
+  mapfile -t valid_versions < <(printf '%s\n' "${!CUDA_FULL_VERSION[@]}" | sort -V)
+  error_exit "Invalid CUDA version: $CUDA_VERSION. Must be one of: ${valid_versions[*]}"
+fi
 
 # Cleanup function for temporary directories
 # Uses absolute paths based on USER_TMPDIR to ensure cleanup works regardless of current directory
@@ -352,6 +332,30 @@ function install_cuda {
   return 0
 }
 
+# Synced with PyTorch .ci/docker/common/install_cuda.sh.
+install_cublas() (
+  local cublas_version=$1
+  local archive="libcublas-linux-${ARCH_PATH}-${cublas_version}_cuda${CUDA_VERSION%%.*}-archive"
+  local url="https://developer.download.nvidia.com/compute/cublas/redist/libcublas/linux-${ARCH_PATH}/${archive}.tar.xz"
+  local cuda_dir="${CUDA_INSTALL_PREFIX}/cuda"
+  local tmp_dir='' rc=''
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  trap 'rc=$?; set +e; rm -rf -- "$tmp_dir"; exit "$rc"' EXIT
+  tmp_dir=$(mktemp -d) || exit 1
+
+  wget -t 3 -q "$url" -O "$tmp_dir/patch.tar.xz" || exit 1
+  tar --no-same-owner -xf "$tmp_dir/patch.tar.xz" -C "$tmp_dir" || exit 1
+  local src="$tmp_dir/$archive"
+  [[ -f "$src/include/cublas_v2.h" && -f "$src/lib/libcublas.so" && -f "$src/lib/libcublasLt.so" ]] || exit 1
+
+  # Remove the old libraries so ldconfig cannot restore links to the toolkit version.
+  cp -a "$src/include/"* "$cuda_dir/include/" || exit 1
+  rm -f "$cuda_dir/lib64/"libcublas* "$cuda_dir/lib64/"libnvblas* || exit 1
+  cp -a "$src/lib/"* "$cuda_dir/lib64/" || exit 1
+)
+
 # Real cuDNN installation function
 function install_cudnn {
   local cuda_major_version=$1
@@ -404,12 +408,6 @@ function install_nccl {
 
   echo "Installing NCCL for CUDA ${CUDA_VERSION}..."
 
-  # Use the NCCL version for CUDA 12.6 due to sm50 support.
-  # Synced with PyTorch .ci/docker/common/install_nccl.sh
-  if [[ ${CUDA_VERSION:0:4} == "12.6" ]]; then
-    NCCL_VERSION="v2.29.3-1"
-  fi
-
   if [[ -z "${NCCL_VERSION}" ]]; then
     error_exit "NCCL_VERSION is empty"
   fi
@@ -456,27 +454,10 @@ function install_cusparselt {
   mkdir -p tmp_cusparselt
   pushd tmp_cusparselt || error_exit "Failed to create cuSparseLt temporary directory"
 
-  local cusparselt_version
+  local cusparselt_version="0.8.1.1"
   local arch_path=${ARCH_PATH}
   local cuda_major_version=${CUDA_VERSION%%.*}
-
-  # Determine cuSparseLt version based on CUDA version
-  # Synced with PyTorch .ci/docker/common/install_cusparselt.sh
-  if [[ ${CUDA_VERSION} == "12.6" ]] || [[ ${CUDA_VERSION} == "12.8" ]]; then
-    cusparselt_version="0.7.1.0"
-  else
-    cusparselt_version="0.8.1.1"
-  fi
-
-  # Starting from 0.8.0, NVIDIA ships separate archives per CUDA major version
-  local CUSPARSELT_NAME
-  local cusparselt_minor
-  cusparselt_minor=$(echo "${cusparselt_version}" | cut -d. -f2)
-  if [[ "${cusparselt_minor}" -ge 8 ]]; then
-    CUSPARSELT_NAME="libcusparse_lt-linux-${arch_path}-${cusparselt_version}_cuda${cuda_major_version}-archive"
-  else
-    CUSPARSELT_NAME="libcusparse_lt-linux-${arch_path}-${cusparselt_version}-archive"
-  fi
+  local CUSPARSELT_NAME="libcusparse_lt-linux-${arch_path}-${cusparselt_version}_cuda${cuda_major_version}-archive"
 
   echo "${cusparselt_version}" >"${USER_TMPDIR}/cusparselt_version.txt"
 
@@ -510,7 +491,7 @@ function install_cusparselt {
 
 # nvSHMEM installation function
 function install_nvshmem {
-  local cuda_major_version=$1 # e.g. "12"
+  local cuda_major_version=$1
   local nvshmem_version=${NVSHMEM_VERSION}
   local arch_path=${ARCH_PATH}
 
@@ -607,13 +588,9 @@ function install_cuda_version {
   # Get configuration for this version
   local cuda_full=${CUDA_FULL_VERSION[$version]}
   local cudnn_ver=${CUDNN_VERSIONS[$version]}
-  local cuda_major=${CUDA_MAJOR[$version]}
-
+  local cublas_ver=${CUBLAS_VERSIONS[$version]:-}
+  local cuda_major=${version%%.*}
   local runfile=${CUDA_RUNFILE[$version]}
-
-  if [[ -z "$cuda_full" ]]; then
-    error_exit "No configuration found for CUDA version: $version"
-  fi
 
   # Export CUDNN_VERSION for summary display
   export INSTALLED_CUDNN_VERSION="${cudnn_ver}"
@@ -632,6 +609,11 @@ function install_cuda_version {
   echo "📦 STEP 1: Installing CUDA toolkit..."
   if ! install_cuda "${cuda_full}" "${runfile}"; then
     error_exit "CUDA ${cuda_full} toolkit installation failed"
+  fi
+
+  if [[ -n "$cublas_ver" ]]; then
+    echo "Installing cuBLAS ${cublas_ver}..."
+    install_cublas "$cublas_ver" || error_exit "cuBLAS ${cublas_ver} installation failed"
   fi
 
   echo "🧠 STEP 2: Installing cuDNN..."
@@ -654,13 +636,9 @@ function install_cuda_version {
     error_exit "nvSHMEM installation failed"
   fi
 
-  # CUPTI headers are only staged for CUDA 13.x, matching upstream which calls
-  # install_cupti_headers from install_130 / install_132 only.
-  if [[ "${cuda_major}" == "13" ]]; then
-    echo "🧩 STEP 6: Installing CUPTI headers..."
-    if ! install_cupti_headers "${CUDA_CUPTI_VERSION}"; then
-      error_exit "CUPTI headers installation failed"
-    fi
+  echo "🧩 STEP 6: Installing CUPTI headers..."
+  if ! install_cupti_headers "${CUDA_CUPTI_VERSION}"; then
+    error_exit "CUPTI headers installation failed"
   fi
 
   if [ "$(id -u)" -eq 0 ]; then
@@ -673,29 +651,6 @@ function install_cuda_version {
   echo "✅ CUDA ${version} installation completed"
   return 0
 }
-
-
-
-# Main execution logic
-echo "🔧 ===== Parsing command line arguments ====="
-# Generate VALID_VERSIONS from the configuration arrays to keep them in sync
-VALID_VERSIONS=("${!CUDA_FULL_VERSION[@]}")
-# Sort the versions for consistent ordering
-mapfile -t VALID_VERSIONS < <(printf '%s\n' "${VALID_VERSIONS[@]}" | sort -V)
-
-# Parse positional CUDA version argument
-if [ $# -gt 0 ]; then
-  if [[ " ${VALID_VERSIONS[*]} " =~ " $1 " ]]; then
-    CUDA_VERSION=$1
-    echo "Setting CUDA version to: $CUDA_VERSION"
-  else
-    error_exit "Invalid CUDA version: $1. Must be one of: ${VALID_VERSIONS[*]}"
-  fi
-fi
-
-# Note: Version validation is already done in the while loop above
-# No need for redundant validation here
-echo "Using CUDA version: $CUDA_VERSION"
 
 # Perform cleanup before installation
 cleanup_temp_dirs
@@ -753,6 +708,7 @@ echo " 📋 CUDA & Related Libraries Installation Summary"
 echo "📊 ========================================="
 echo "  Architecture: ${TARGETARCH} (${ARCH_PATH})"
 echo "  CUDA        : ${CUDA_VERSION}"
+echo "  cuBLAS      : ${CUBLAS_VERSIONS[$CUDA_VERSION]:-(bundled with toolkit)}"
 echo "  cuDNN       : ${INSTALLED_CUDNN_VERSION:-(not available)}"
 if [ "$INSTALL_NCCL" -eq 1 ]; then
   if [ -f "${USER_TMPDIR}/nccl_version.txt" ]; then

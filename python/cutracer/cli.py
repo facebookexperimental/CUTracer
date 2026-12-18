@@ -105,8 +105,8 @@ Install
     ./install_third_party.sh && make -j$(nproc)   # lib/cutracer.so
     Needs libzstd. Point the CLI at it with --cutracer-so,
     $CUTRACER_LIB_PATH, or run from the checkout root.
-  No CUDA toolkit? `./scripts/install_cuda.sh 13.0` installs one
-  without sudo (12.6, 12.8, 12.9, 13.0, 13.2, 13.4; x86_64/aarch64).
+  No CUDA toolkit? `./scripts/install_cuda.sh 13.4` installs one
+  without sudo (13.2, 13.4 by default, or 13.5; x86_64/aarch64).
 
 \b
 Agent skills
