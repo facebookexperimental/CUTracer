@@ -1213,6 +1213,14 @@ static uint64_t nvbit_thread_key(std::thread::id id) {
   return std::hash<std::thread::id>{}(id);
 }
 
+// Relaxed stream-capture mode on this thread for the current scope (see
+// cutracer::ScopedStreamCaptureMode).
+static cutracer::ScopedStreamCaptureMode<cudaStreamCaptureMode> relaxed_capture_mode() {
+  return cutracer::ScopedStreamCaptureMode<cudaStreamCaptureMode>(
+      cudaStreamCaptureModeRelaxed,
+      [](cudaStreamCaptureMode& mode) { return cudaThreadExchangeStreamCaptureMode(&mode) == cudaSuccess; });
+}
+
 // The drain worker issues the context's post-launch CUDA calls. It registers
 // as an NVBit tool thread, so those calls trigger no callbacks; makes the
 // context current; and switches to relaxed capture mode, so its event waits
@@ -1271,6 +1279,9 @@ static void exit_quarantine_cuda_check(cudaError_t status, const char* operation
 void init_context_state(CUcontext ctx) {
   assert(ctx_state_map.find(ctx) != ctx_state_map.end());
   CTXstate* ctx_state = ctx_state_map[ctx];
+  // NVBit runs this at the context's first launch, which may be issued into a
+  // stream capture: the allocations below must neither fail nor invalidate it.
+  const auto capture_mode = relaxed_capture_mode();
   ctx_state->hang_check = cutracer::HangCheckPolicy(
       {std::chrono::milliseconds(hang_check_interval_ms), hang_check_hits, std::chrono::seconds(hang_min_stall_s)});
   ctx_state->recv_thread_done = RecvThreadState::WORKING;

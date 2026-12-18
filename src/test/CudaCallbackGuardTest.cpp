@@ -6,8 +6,11 @@
 #include <gtest/gtest.h>
 
 #include <cerrno>
+#include <functional>
 #include <future>
 #include <thread>
+#include <utility>
+#include <vector>
 
 #include "cuda_callback_guard.h"
 
@@ -48,6 +51,45 @@ TEST(CudaCallbackGuardTest, ContextTeardownDoesNotSuppressAnotherThreadsLaunchEx
   EXPECT_FALSE(ScopedCudaCallbackSuppression::is_suppressed());
   exit_processed.set_value();
   teardown.join();
+}
+
+// A stand-in for the thread's stream-capture mode and its exchange call.
+struct FakeCaptureMode {
+  int mode = 0;  // 0: global, 2: relaxed
+  bool fail = false;
+  std::vector<int> swaps;
+
+  std::function<bool(int&)> exchange() {
+    return [this](int& value) {
+      if (fail) return false;
+      swaps.push_back(value);
+      std::swap(mode, value);
+      return true;
+    };
+  }
+};
+
+TEST(CudaCallbackGuardTest, ToolSetupRunsRelaxedAndRestoresTheThreadsCaptureMode) {
+  FakeCaptureMode thread;
+  {
+    ScopedStreamCaptureMode<int> relaxed(2, thread.exchange());
+    EXPECT_TRUE(relaxed.swapped());
+    EXPECT_EQ(thread.mode, 2);
+  }
+  EXPECT_EQ(thread.mode, 0);
+  EXPECT_EQ(thread.swaps, (std::vector<int>{2, 0}));
+}
+
+TEST(CudaCallbackGuardTest, AFailedSwapIsNotUndone) {
+  FakeCaptureMode thread;
+  thread.fail = true;
+  {
+    ScopedStreamCaptureMode<int> relaxed(2, thread.exchange());
+    EXPECT_FALSE(relaxed.swapped());
+    thread.fail = false;  // A spurious restore would now be recorded.
+  }
+  EXPECT_EQ(thread.mode, 0);
+  EXPECT_TRUE(thread.swaps.empty());
 }
 
 class CudaLaunchCallbackTest : public ::testing::Test {

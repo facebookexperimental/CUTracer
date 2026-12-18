@@ -9,11 +9,49 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <functional>
 #include <iterator>
 #include <optional>
+#include <utility>
 #include <vector>
 
 namespace cutracer {
+
+// Switches the calling thread's stream-capture interaction mode for one scope
+// and switches it back on exit. `exchange` swaps the thread's mode with its
+// argument, as cudaThreadExchangeStreamCaptureMode does, and returns whether
+// the swap happened. Tool setup that allocates memory on the first launch of
+// a context uses the relaxed mode: that launch may be issued into a stream
+// capture in global or thread-local mode, which forbids such calls on this
+// thread and would fail them.
+template <typename Mode>
+class ScopedStreamCaptureMode {
+ public:
+  ScopedStreamCaptureMode(Mode mode, std::function<bool(Mode&)> exchange)
+      : exchange_(std::move(exchange)), previous_(mode) {
+    swapped_ = exchange_(previous_);
+  }
+
+  ~ScopedStreamCaptureMode() {
+    if (swapped_) {
+      exchange_(previous_);
+    }
+  }
+
+  ScopedStreamCaptureMode(const ScopedStreamCaptureMode&) = delete;
+  ScopedStreamCaptureMode& operator=(const ScopedStreamCaptureMode&) = delete;
+  ScopedStreamCaptureMode(ScopedStreamCaptureMode&&) = delete;
+  ScopedStreamCaptureMode& operator=(ScopedStreamCaptureMode&&) = delete;
+
+  bool swapped() const {
+    return swapped_;
+  }
+
+ private:
+  std::function<bool(Mode&)> exchange_;
+  Mode previous_;
+  bool swapped_ = false;
+};
 
 // Suppress only CUDA callbacks caused by this thread's tool code. In particular,
 // context teardown must not suppress another thread's matching launch exit.
