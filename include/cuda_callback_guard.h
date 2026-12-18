@@ -89,6 +89,8 @@ class ScopedCudaLaunchCallback {
     int api;
     std::optional<uint64_t> launch_id;
     bool retained_lock;
+    // Commit entry-time capture facts only on a successful matching exit.
+    std::function<void()> on_success{};
   };
 
   using PendingLaunches = std::vector<PendingLaunch>;
@@ -118,11 +120,11 @@ class ScopedCudaLaunchCallback {
   ScopedCudaLaunchCallback& operator=(ScopedCudaLaunchCallback&&) = delete;
 
   void enter(PendingLaunch launch) {
-    pending_launches_.push_back(launch);
     retain_entry_lock_ = launch.retained_lock;
+    pending_launches_.push_back(std::move(launch));
   }
 
-  LaunchExit take_pending_launch(const void* context, int api) {
+  LaunchExit take_pending_launch(const void* context, int api, bool succeeded = false) {
     const auto entry = std::find_if(
         pending_launches_.rbegin(), pending_launches_.rend(),
         [context, api](const PendingLaunch& launch) { return launch.context == context && launch.api == api; });
@@ -131,10 +133,11 @@ class ScopedCudaLaunchCallback {
       return {};
     }
     const bool in_order = entry == pending_launches_.rbegin();
-    const auto launch = *entry;
+    auto launch = std::move(*entry);
     pending_launches_.erase(std::next(entry).base());
     release_entry_lock_ = launch.retained_lock;
-    return {launch, in_order};
+    if (in_order && succeeded && launch.on_success) launch.on_success();
+    return {std::move(launch), in_order};
   }
 
  private:

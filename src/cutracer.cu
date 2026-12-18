@@ -1580,6 +1580,40 @@ static const std::vector<const void*>& launch_code_functions(CUcontext ctx, CTXs
   return ctx_state->launch_code_functions.emplace(func, std::move(functions)).first->second;
 }
 
+static void remember_graph_cluster(CUfunction func, const ClusterLaunchInfo& observed) {
+  pthread_mutex_lock(&g_cluster_obs_mutex);
+  const auto [known, inserted] = g_func_to_observed_cluster.emplace(func, observed);
+  if (!inserted && (known->second.x != observed.x || known->second.y != observed.y || known->second.z != observed.z ||
+                    known->second.source != observed.source)) {
+    known->second = ClusterLaunchInfo{};
+  }
+  pthread_mutex_unlock(&g_cluster_obs_mutex);
+}
+
+static std::function<void()> pending_capture(CUcontext ctx, CUfunction func, CUstream stream, nvbit_api_cuda_t cbid,
+                                             void* params) {
+  auto attrs = describe_direct_launch_attributes(cbid, params);
+  auto fields = cbid == API_CUDA_cuLaunchGridAsync
+                    ? nlohmann::json(nullptr)
+                    : captured_launch_fields(func, stream, per_thread_launch_api(cbid), attrs);
+  unsigned int x = 0, y = 0, z = 0;
+  std::optional<ClusterLaunchInfo> cluster;
+  if (extract_cluster_dim_from_launch_ex(cbid, params, x, y, z)) {
+    cluster = resolve_cluster_launch_info(func, true, x, y, z);
+  }
+  return [ctx, func, attrs = std::move(attrs), fields = std::move(fields), cluster]() mutable {
+    if (cluster) remember_graph_cluster(func, *cluster);
+    pthread_mutex_lock(&g_cluster_obs_mutex);
+    const auto [known, inserted] = g_func_to_captured_launch_attributes.emplace(func, attrs);
+    if (!inserted && known->second != attrs) known->second = nullptr;
+    pthread_mutex_unlock(&g_cluster_obs_mutex);
+    if (!fields.is_null()) {
+      fields["t1_ns"] = monotonic_ns();
+      emit_stream_order(ctx, std::move(fields));
+    }
+  };
+}
+
 /**
  * @brief Prepares for a kernel launch, conditionally instrumenting and logging.
  *
@@ -1628,23 +1662,9 @@ static bool enter_kernel_launch(CUcontext ctx, CUfunction func, std::optional<ui
   unsigned int dynamic_cluster_x = 0, dynamic_cluster_y = 0, dynamic_cluster_z = 0;
   bool has_dynamic_cluster =
       extract_cluster_dim_from_launch_ex(cbid, params, dynamic_cluster_x, dynamic_cluster_y, dynamic_cluster_z);
-  if (has_dynamic_cluster && (stream_capture || build_graph)) {
-    const ClusterLaunchInfo observed =
-        resolve_cluster_launch_info(func, true, dynamic_cluster_x, dynamic_cluster_y, dynamic_cluster_z);
-    pthread_mutex_lock(&g_cluster_obs_mutex);
-    const auto [known, inserted] = g_func_to_observed_cluster.emplace(func, observed);
-    if (!inserted && (known->second.x != observed.x || known->second.y != observed.y || known->second.z != observed.z ||
-                      known->second.source != observed.source)) {
-      known->second = ClusterLaunchInfo{};
-    }
-    pthread_mutex_unlock(&g_cluster_obs_mutex);
-  }
-  if (stream_capture) {
-    const nlohmann::json captured = describe_direct_launch_attributes(cbid, params);
-    pthread_mutex_lock(&g_cluster_obs_mutex);
-    const auto [known, inserted] = g_func_to_captured_launch_attributes.emplace(func, captured);
-    if (!inserted && known->second != captured) known->second = nullptr;
-    pthread_mutex_unlock(&g_cluster_obs_mutex);
+  if (has_dynamic_cluster && build_graph) {
+    remember_graph_cluster(
+        func, resolve_cluster_launch_info(func, true, dynamic_cluster_x, dynamic_cluster_y, dynamic_cluster_z));
   }
   ClusterLaunchInfo cluster =
       resolve_cluster_launch_info(func, has_dynamic_cluster, dynamic_cluster_x, dynamic_cluster_y, dynamic_cluster_z);
@@ -1776,6 +1796,8 @@ static bool enter_kernel_launch(CUcontext ctx, CUfunction func, std::optional<ui
         std::lock_guard<std::mutex> lock(ctx_state->identified_launches_mutex);
         ctx_state->identified_launches.insert(kernel_launch_id);
       }
+      record_launch_order(ctx, runtime_launch, reinterpret_cast<CUstream>(runtime_stream), per_thread_launch_api(cbid),
+                          describe_direct_launch_attributes(cbid, params));
     }
     if (runtime_plan_requested.load() && should_instrument) {
       plan_applied = apply_runtime_plan([&](auto& plan) { return plan.launch(ctx, func, runtime_launch); });
@@ -2196,7 +2218,7 @@ void nvbit_at_cuda_event(CUcontext ctx, int is_exit, nvbit_api_cuda_t cbid, cons
 
   CTXstate* ctx_state = ctx_state_map[ctx];
   const auto take_pending_launch = [&]() -> std::optional<LaunchCallback::PendingLaunch> {
-    const auto exit = launch_callback.take_pending_launch(ctx, cbid);
+    const auto exit = launch_callback.take_pending_launch(ctx, cbid, pStatus && *pStatus == CUDA_SUCCESS);
     if (!exit.in_order) {
       ctx_state->channel_failed = true;
       loprintf("WARNING: capture completion is unverified after %s launch exit %s\n",
@@ -2210,6 +2232,7 @@ void nvbit_at_cuda_event(CUcontext ctx, int is_exit, nvbit_api_cuda_t cbid, cons
   observe_runtime_module(ctx, is_exit, cbid, name, params, pStatus);
   observe_runtime_memory(ctx, is_exit, cbid, params, pStatus);
   observe_runtime_sync(ctx, is_exit, cbid, params, pStatus);
+  observe_stream_order(ctx, is_exit, cbid, name, params, pStatus);
 
   switch (cbid) {
     // Identify all the possible CUDA launch events without stream
@@ -2294,12 +2317,15 @@ void nvbit_at_cuda_event(CUcontext ctx, int is_exit, nvbit_api_cuda_t cbid, cons
           CUDA_SAFECALL(cudaStreamIsCapturing(hStream, &streamStatus));
         }
         bool stream_capture = (streamStatus == cudaStreamCaptureStatusActive);
-        if (!stream_capture) {
+        std::function<void()> on_success;
+        if (stream_capture) {
+          on_success = pending_capture(ctx, func, hStream, cbid, params);
+        } else {
           ctx_state->need_sync = true;
         }
         std::optional<uint64_t> launch_id;
         enter_kernel_launch(ctx, func, launch_id, cbid, params, stream_capture);
-        launch_callback.enter({ctx, cbid, launch_id, !stream_capture});
+        launch_callback.enter({ctx, cbid, launch_id, !stream_capture, std::move(on_success)});
       } else if (const auto launch = take_pending_launch()) {
         if (launch->retained_lock) {
           loprintf_vl(1, "kernel %s not captured by cuda graph\n", nvbit_get_func_name(ctx, func));
@@ -2343,7 +2369,8 @@ void nvbit_at_cuda_event(CUcontext ctx, int is_exit, nvbit_api_cuda_t cbid, cons
                                                           reinterpret_cast<uint64_t>(exec));
         if (runtime_identity.active()) {
           try {
-            runtime_graph_tracker.begin(reinterpret_cast<uint64_t>(ctx), runtime_stream_key(stream), cbid);
+            note_graph_invocation(
+                cbid, runtime_graph_tracker.begin(reinterpret_cast<uint64_t>(ctx), runtime_stream_key(stream), cbid));
           } catch (const std::exception& error) {
             runtime_identity_error(error.what());
             finish_runtime_graph(ctx, ctx_state, stream, cbid, false, false, false);

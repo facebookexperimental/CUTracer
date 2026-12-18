@@ -505,6 +505,16 @@ void RuntimeIdentityLedger::complete(uint64_t ctx, uint64_t id, bool completed, 
   pending_.erase(it);
 }
 
+void RuntimeIdentityLedger::stream_order(uint64_t ctx, Json data) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  live();
+  if (!data.is_object() || !data.contains("call") || !data["call"].is_string()) {
+    throw std::invalid_argument("Stream order record needs its call");
+  }
+  data["context"] = context(ctx).key;
+  emit("stream_order", std::move(data));
+}
+
 void RuntimeIdentityLedger::gap(const std::string& reason) {
   std::lock_guard<std::mutex> lock(mutex_);
   gap_ = true;

@@ -90,6 +90,10 @@ class RuntimeIdentityLedger {
   Json capture_function(uint64_t context, uint64_t module, uint64_t function, const std::function<Json()>& capture);
   Json launch(uint64_t context, uint64_t function, uint64_t launch_id, Json attributes);
   void complete(uint64_t context, uint64_t launch_id, bool kernel_completed, bool channel_drained);
+  // One call that orders work between launches, as the driver took it (a
+  // "stream_order" record): `data` names the call and its stream, event and
+  // host thread; the record adds the context key.
+  void stream_order(uint64_t context, Json data);
   void gap(const std::string& reason);
   void plan_event(const std::string& type, Json data);
 

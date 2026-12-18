@@ -264,6 +264,30 @@ TEST_F(CudaLaunchCallbackTest, RecursiveSameApiExitsUseTheNewestEntry) {
   EXPECT_EQ(other_thread_lock_result(), 0);
 }
 
+TEST_F(CudaLaunchCallbackTest, OnlySuccessfulMatchedCapturesCommitEntryFacts) {
+  std::vector<int> recorded;
+  const auto capture = [&](int api, int id) {
+    Callback callback(mutex_, pending_);
+    callback.enter({nullptr, api, std::nullopt, false, [&, id] { recorded.push_back(id); }});
+  };
+  const auto complete = [&](int api, bool success) {
+    Callback callback(mutex_, pending_);
+    return callback.take_pending_launch(nullptr, api, success);
+  };
+  capture(1, 11);
+  capture(1, 12);
+  EXPECT_TRUE(recorded.empty());
+  EXPECT_TRUE(complete(1, false).in_order);
+  EXPECT_FALSE(complete(2, true).launch.has_value());
+  EXPECT_TRUE(recorded.empty());
+  EXPECT_TRUE(complete(1, true).in_order);
+  capture(2, 21);
+  capture(3, 31);
+  EXPECT_FALSE(complete(2, true).in_order);
+  EXPECT_TRUE(complete(3, true).in_order);
+  EXPECT_EQ(recorded, (std::vector<int>{11, 31}));
+}
+
 TEST_F(CudaLaunchCallbackTest, StreamCaptureDoesNotRetainAnEntryAcquisition) {
   enter(1, std::nullopt, false);
   EXPECT_EQ(other_thread_lock_result(), 0);

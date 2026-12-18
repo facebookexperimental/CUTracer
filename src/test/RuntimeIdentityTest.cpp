@@ -12,9 +12,11 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "runtime_identity.h"
+#include "stream_order.h"
 
 namespace {
 using Json = nlohmann::json;
@@ -840,6 +842,59 @@ TEST(RuntimeIdentityLimitsTest, LiveMemoryObjectsAreBudgeted) {
   for (size_t i = 0; i < events.size(); ++i) {
     EXPECT_EQ(events[i]["sequence"], i);
   }
+}
+
+}  // namespace
+
+namespace {
+
+TEST_F(RuntimeIdentityTest, StreamOrderRecordsCarryTheirContextInSequence) {
+  const auto context = ledger.context_begin(1);
+  ledger.stream_order(1, {{"call", "event_record"}, {"event", 7}});
+  ledger.stream_order(1, {{"call", "stream_wait_event"}, {"event", 7}});
+  ASSERT_EQ(events.size(), 4);
+  const Json expected = {{"call", "event_record"}, {"event", 7}, {"context", context}};
+  EXPECT_EQ(events[2]["type"], "stream_order");
+  EXPECT_EQ(events[2]["data"], expected);
+  EXPECT_EQ(events[3]["sequence"], 3);
+  EXPECT_EQ(events[3]["data"]["call"], "stream_wait_event");
+}
+
+TEST_F(RuntimeIdentityTest, StreamOrderNeedsALiveContextAndACall) {
+  EXPECT_THROW(ledger.stream_order(1, {{"call", "event_record"}}), std::logic_error);
+  ledger.context_begin(1);
+  EXPECT_THROW(ledger.stream_order(1, {{"event", 7}}), std::invalid_argument);
+}
+
+TEST(StreamOrderCallTest, NamesTheCallsThatOrderWork) {
+  const std::vector<std::pair<const char*, const char*>> cases = {
+      {"cuEventRecord", "event_record"},
+      {"cuEventRecordWithFlags_ptsz", "event_record"},
+      {"cuStreamWaitEvent_ptsz", "stream_wait_event"},
+      {"cuEventDestroy_v2", "event_destroy"},
+      {"cuIpcOpenEventHandle", "ipc_event_open"},
+      {"cuCtxSynchronize_v2", "context_synchronize"},
+      {"cuStreamBeginCapture_v2_ptsz", "capture_begin"},
+      {"cuStreamUpdateCaptureDependencies_v2", "capture_dependencies"},
+      {"cuGraphLaunch_ptsz", "graph_launch"},
+      {"cuGraphLaunchWithArguments", "other"},
+      {"cuMemcpyHtoD_v2", "other"},
+      {"cuLaunchHostFunc_v2_ptsz", "other"},
+      {"cuWaitExternalSemaphoresAsync", "other"},
+      {"cuSignalExternalSemaphoresAsync_ptsz", "other"},
+      {"cuGraphicsMapResources_v2_ptsz", "other"},
+      {"cuGraphicsUnmapResources", "other"},
+  };
+  for (const auto& [api, call] : cases) {
+    ASSERT_NE(cutracer::stream_order_call(api), nullptr) << api;
+    EXPECT_EQ(std::string(cutracer::stream_order_call(api)), call) << api;
+  }
+  for (const char* api : {"cuStreamGetCaptureInfo_v3", "cuEventCreate", "cuLaunchKernelEx", "cuEventRecordX",
+                          "cuGraphicsMapResourcesX", "cuWaitExternalSemaphoresAsyncX", "cuImportExternalSemaphore"}) {
+    EXPECT_EQ(cutracer::stream_order_call(api), nullptr) << api;
+  }
+  EXPECT_TRUE(cutracer::per_thread_stream_api("cuEventRecord_ptsz"));
+  EXPECT_FALSE(cutracer::per_thread_stream_api("cuEventRecord"));
 }
 
 }  // namespace

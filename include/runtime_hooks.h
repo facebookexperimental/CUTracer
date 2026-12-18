@@ -7,13 +7,17 @@
 // NVBit callback implementation details. Included once after the shared tool
 // state and launch geometry definitions in cutracer.cu.
 #include <sys/syscall.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <cstdlib>
+#include <optional>
 #include <stdexcept>
+#include <vector>
 
 #include "plan_runtime.h"
 #include "runtime_identity.h"
+#include "stream_order.h"
 
 static KernelFuncMetadata& get_or_create_kernel_func_metadata(CUfunction func, CUcontext ctx);
 static void dump_kernel_cubin(CUcontext ctx, CUfunction func, KernelFuncMetadata& meta);
@@ -326,6 +330,179 @@ static void finish_runtime_graph(CUcontext ctx, CTXstate* ctx_state, CUstream st
                                  bool kernel_completed, bool channel_drained) {
   complete_runtime_graph(ctx, ctx_state, take_runtime_graph(ctx, stream, api, entry_matched), kernel_completed,
                          channel_drained);
+}
+
+// ---- Launch order ("stream_order" records of the runtime manifest) ----
+//
+// One record per call that succeeded and can order work between kernel
+// launches, in the order the driver took the calls of each host thread: every
+// kernel launch with the stream it went to and its launch attributes (written
+// with its launch record, before the driver call), graph launches, event
+// records and waits, event destruction and IPC sharing, host synchronization
+// and queries that saw the work done, stream capture boundaries, and the
+// remaining calls that may order work ("other"). Each names its host thread
+// and the CLOCK_MONOTONIC times of its entry and exit callbacks. Nothing here
+// infers order from timing; a consumer derives the order CUDA enforces.
+
+static uint64_t monotonic_ns() {
+  timespec now{};
+  clock_gettime(CLOCK_MONOTONIC, &now);
+  return static_cast<uint64_t>(now.tv_sec) * 1000000000ull + static_cast<uint64_t>(now.tv_nsec);
+}
+
+static nlohmann::json handle_json(const void* handle) {
+  return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(handle));
+}
+
+// The capture id of a capturing stream, or nullopt.
+static std::optional<uint64_t> capture_id(CUstream stream) {
+  CUstreamCaptureStatus status = CU_STREAM_CAPTURE_STATUS_NONE;
+  cuuint64_t id = 0;
+#if defined(__CUDA_API_VERSION_INTERNAL)  // nvbit.h declares every versioned entry point
+  const auto result = cuStreamGetCaptureInfo_v2(stream, &status, &id, nullptr, nullptr, nullptr);
+#elif CUDA_VERSION >= 12030
+  const auto result = cuStreamGetCaptureInfo(stream, &status, &id, nullptr, nullptr, nullptr, nullptr);
+#else
+  const auto result = cuStreamGetCaptureInfo(stream, &status, &id, nullptr, nullptr, nullptr);
+#endif
+  if (result != CUDA_SUCCESS) return std::nullopt;
+  return static_cast<uint64_t>(id);
+}
+
+// The stream a call names: its handle, whether handle 0 meant the legacy or
+// the calling thread's per-thread stream, the stream's unique id and whether
+// it is non-blocking (both left null while it captures: cuStreamGetId and
+// cuStreamGetFlags would invalidate a capture), and its capture status and id.
+static nlohmann::json order_stream(CUstream stream, bool per_thread_api) {
+  const bool per_thread = stream == CU_STREAM_PER_THREAD || (stream == nullptr && per_thread_api);
+  const bool legacy = stream == CU_STREAM_LEGACY || (stream == nullptr && !per_thread_api);
+  const CUstream named = stream ? stream : (per_thread ? CU_STREAM_PER_THREAD : CU_STREAM_LEGACY);
+  nlohmann::json out = {{"handle", handle_json(stream)},
+                        {"per_thread", per_thread},
+                        {"legacy", legacy},
+                        {"id", nullptr},
+                        {"non_blocking", nullptr}};
+  CUstreamCaptureStatus status = CU_STREAM_CAPTURE_STATUS_NONE;
+  if (cuStreamIsCapturing(named, &status) != CUDA_SUCCESS) {
+    out["capture"] = {{"status", "unknown"}, {"id", nullptr}};
+    return out;
+  }
+  if (status != CU_STREAM_CAPTURE_STATUS_NONE) {
+    const auto id = capture_id(named);
+    out["capture"] = {{"status", status == CU_STREAM_CAPTURE_STATUS_ACTIVE ? "active" : "invalidated"},
+                      {"id", id ? nlohmann::json(*id) : nlohmann::json(nullptr)}};
+    return out;
+  }
+  out["capture"] = {{"status", "none"}, {"id", nullptr}};
+  unsigned long long id = 0;
+  if (cuStreamGetId(named, &id) == CUDA_SUCCESS) out["id"] = id;
+  unsigned int flags = 0;
+  if (cuStreamGetFlags(named, &flags) == CUDA_SUCCESS) out["non_blocking"] = (flags & CU_STREAM_NON_BLOCKING) != 0;
+  return out;
+}
+
+static void emit_stream_order(CUcontext ctx, nlohmann::json data) {
+  runtime_event([&](auto& ledger) { ledger.stream_order(reinterpret_cast<uint64_t>(ctx), std::move(data)); });
+}
+
+// The kernel launch a launch record names, as its stream_order record. Called
+// with the launch record, before the driver call.
+static void record_launch_order(CUcontext ctx, const nlohmann::json& launch, CUstream stream, bool per_thread_api,
+                                nlohmann::json attributes) {
+  if (launch.is_null() || !runtime_identity.active()) return;
+  emit_stream_order(ctx, {{"call", "launch"},
+                          {"launch", launch.at("launch")},
+                          {"stream", order_stream(stream, per_thread_api)},
+                          {"launch_attributes", std::move(attributes)},
+                          {"thread", host_thread_id()},
+                          {"t0_ns", monotonic_ns()}});
+}
+
+// Snapshot the capture id and stream attributes before the driver call.
+static nlohmann::json captured_launch_fields(CUfunction func, CUstream stream, bool per_thread_api,
+                                             const nlohmann::json& attributes) {
+  if (!runtime_identity.active()) return nullptr;
+  return {{"call", "captured_launch"},
+          {"function_handle", handle_json(func)},
+          {"stream", order_stream(stream, per_thread_api)},
+          {"launch_attributes", attributes},
+          {"thread", host_thread_id()},
+          {"t0_ns", monotonic_ns()}};
+}
+
+// Order calls in progress on this thread (driver calls can nest between their
+// entry and exit callbacks).
+struct PendingOrderCall {
+  int cbid;
+  uint64_t t0_ns;
+  std::optional<uint64_t> graph_invocation;
+};
+
+static thread_local std::vector<PendingOrderCall> pending_order_calls;
+
+// The graph invocation the runtime graph tracker gave a cuGraphLaunch in
+// progress on this thread.
+static void note_graph_invocation(int cbid, uint64_t invocation) {
+  if (!pending_order_calls.empty() && pending_order_calls.back().cbid == cbid) {
+    pending_order_calls.back().graph_invocation = invocation;
+  }
+}
+
+// The call's own fields: its event, stream and flags.
+static void add_order_call_fields(nlohmann::json& data, const std::string& call, const char* name, void* params) {
+  const bool per_thread = cutracer::per_thread_stream_api(name);
+  const std::string api(name);
+  if (call == "event_record") {
+    const auto* p = static_cast<cuEventRecord_params*>(params);
+    data["event"] = handle_json(p->hEvent);
+    data["stream"] = order_stream(p->hStream, per_thread);
+    data["flags"] =
+        api.rfind("cuEventRecordWithFlags", 0) == 0 ? static_cast<cuEventRecordWithFlags_params*>(params)->flags : 0;
+  } else if (call == "stream_wait_event") {
+    const auto* p = static_cast<cuStreamWaitEvent_params*>(params);
+    data["event"] = handle_json(p->hEvent);
+    data["stream"] = order_stream(p->hStream, per_thread);
+    data["flags"] = p->Flags;
+  } else if (call == "event_destroy" || call == "event_synchronize" || call == "event_query") {
+    data["event"] = handle_json(static_cast<cuEventDestroy_params*>(params)->hEvent);
+  } else if (call == "ipc_event_get") {
+    data["event"] = handle_json(static_cast<cuIpcGetEventHandle_params*>(params)->event);
+  } else if (call == "ipc_event_open") {
+    const auto* p = static_cast<cuIpcOpenEventHandle_params*>(params);
+    data["event"] = p->phEvent ? handle_json(*p->phEvent) : nlohmann::json(nullptr);
+  } else if (call == "stream_synchronize" || call == "stream_query" || call == "capture_begin" ||
+             call == "capture_end" || call == "capture_dependencies") {
+    data["stream"] = order_stream(static_cast<cuStreamSynchronize_params*>(params)->hStream, per_thread);
+  } else if (call == "graph_launch") {
+    const auto* p = static_cast<cuGraphLaunch_params*>(params);
+    data["graph_exec"] = handle_json(p->hGraph);
+    data["stream"] = order_stream(p->hStream, per_thread);
+  } else if (call == "context_synchronize" && api.rfind("cuCtxSynchronize_v2", 0) == 0) {
+    data["synchronized_context"] = handle_json(static_cast<cuCtxSynchronize_v2_params*>(params)->ctx);
+  } else if (call == "other") {
+    data["api"] = api;
+  }
+}
+
+static void observe_stream_order(CUcontext ctx, int is_exit, nvbit_api_cuda_t cbid, const char* name, void* params,
+                                 CUresult* pStatus) {
+  const char* call = cutracer::stream_order_call(name);
+  if (call == nullptr || !runtime_identity.active()) return;
+  if (!is_exit) {
+    pending_order_calls.push_back({static_cast<int>(cbid), monotonic_ns(), std::nullopt});
+    return;
+  }
+  auto pending = pending_order_calls.rbegin();
+  while (pending != pending_order_calls.rend() && pending->cbid != static_cast<int>(cbid)) ++pending;
+  if (pending == pending_order_calls.rend()) return;
+  const PendingOrderCall entry = *pending;
+  pending_order_calls.erase(std::next(pending).base());
+  if (!pStatus || *pStatus != CUDA_SUCCESS) return;
+  nlohmann::json data = {{"call", call}, {"thread", host_thread_id()}, {"t0_ns", entry.t0_ns}};
+  add_order_call_fields(data, call, name, params);
+  if (entry.graph_invocation) data["graph_invocation"] = *entry.graph_invocation;
+  data["t1_ns"] = monotonic_ns();
+  emit_stream_order(ctx, std::move(data));
 }
 
 static void observe_runtime_module(CUcontext ctx, int is_exit, nvbit_api_cuda_t cbid, const char* name, void* params,
