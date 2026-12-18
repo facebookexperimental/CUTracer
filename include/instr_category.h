@@ -165,6 +165,7 @@ inline const std::unordered_map<std::string_view, InstrCategory> INSTR_MNEMONIC_
     {"MEMBAR", InstrCategory::FENCE},     {"FENCE", InstrCategory::FENCE},
     {"ERRBAR", InstrCategory::FENCE},     {"CGAERRBAR", InstrCategory::FENCE},
     {"CCTL", InstrCategory::FENCE},       {"CCTLL", InstrCategory::FENCE},
+    {"LDGMC", InstrCategory::MEM},
 };
 
 /**

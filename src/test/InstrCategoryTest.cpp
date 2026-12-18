@@ -109,6 +109,7 @@ TEST(InstrCategory, RaceProfileKeepsEveryAddressCarryingInstruction) {
       "STS.U16 [R3], R0 ;",
       "@!P1 LDG.E R3, desc[UR4][R2.64] ;",
       "STG.E desc[UR4][R2.64], R5 ;",
+      "LDGMC.E.ADD.F32.RN.STRONG.SYS R4, [RZ.U32+UR4+0x4] ;",
       "LD.E R2, desc[UR4][R2.64] ;",
       "ST.E.STRONG.GPU desc[UR4][R2.64], R5 ;",
       "LDSM.16.M88.4 R4, [R2] ;",
