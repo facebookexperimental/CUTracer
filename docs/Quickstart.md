@@ -8,16 +8,15 @@ Minimal steps to build CUTracer, attach it to an app, and collect traces.
 > 💡 **No CUDA toolkit?** You can install one locally without `sudo`:
 > ```bash
 > mkdir -p ~/opt
-> CUDA_INSTALL_PREFIX=~/opt ./CUTracer/scripts/install_cuda.sh 13.0
+> CUDA_INSTALL_PREFIX=~/opt ./CUTracer/scripts/install_cuda.sh 13.4
 > export PATH=~/opt/cuda/bin:$PATH
 > export LD_LIBRARY_PATH=~/opt/cuda/lib64:$LD_LIBRARY_PATH
 > ```
-> This installs CUDA 13.0 (plus cuDNN, NCCL, cuSparseLt, nvSHMEM) under `~/opt/cuda`.
-> Supported versions: 12.6, 12.8, 12.9, 13.0, 13.2, 13.4, 13.5. Requires ~15 GB disk space.
+> The installer supports CUDA 13.2, 13.4 (default), and 13.5. It installs the toolkit, cuDNN, NCCL, cuSparseLt, and nvSHMEM under `~/opt/cuda` and requires about 15 GB of disk space. For CUDA 13.2 and 13.4 it also installs the cuBLAS patch used by PyTorch. CUDA 13.5 uses the toolkit's bundled cuBLAS.
 >
 > **aarch64/GB200 support:** The script auto-detects architecture via `uname -m`. For cross-compilation or container builds targeting ARM64 (e.g., NVIDIA GB200, Grace Hopper), set `TARGETARCH=aarch64`:
 > ```bash
-> TARGETARCH=aarch64 CUDA_INSTALL_PREFIX=~/opt ./CUTracer/scripts/install_cuda.sh 12.8
+> TARGETARCH=aarch64 CUDA_INSTALL_PREFIX=~/opt ./CUTracer/scripts/install_cuda.sh 13.4
 > ```
 
 ## 1. Install Dependencies 🛠️
