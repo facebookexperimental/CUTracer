@@ -2,10 +2,7 @@
 
 """E2E: CUTracer captures and runtime identity across CUDA graphs and reloads.
 
-Run locally on a GPU host with::
-
-    buck2 test -c fbcode.re_gpu_tests=False \\
-        fbcode//triton/tools/CUTracer/tests/runtime_identity:test_runtime_identity_e2e
+Needs a CUDA GPU on the machine that runs it.
 """
 
 import json

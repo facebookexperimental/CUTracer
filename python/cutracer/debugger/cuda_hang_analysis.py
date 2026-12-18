@@ -3,13 +3,12 @@
 
 from __future__ import annotations
 
+import importlib.util
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import cast, TypedDict
+from typing import cast, TYPE_CHECKING, TypedDict
 
-from cutracer.analyze.fb.deadlock.detection import DeadlockAnalyzer
-from cutracer.analyze.fb.deadlock.types import WarpStatus
 from cutracer.debugger.serialization import _normalize_pc, samples_to_trace_records
 from cutracer.debugger.types import (
     CommonLoopSummary,
@@ -20,6 +19,10 @@ from cutracer.debugger.types import (
     HangVerdict,
     LoopInstruction,
 )
+
+if TYPE_CHECKING:
+    from cutracer.analyze.fb.deadlock.detection import DeadlockAnalyzer
+    from cutracer.analyze.fb.deadlock.types import WarpStatus
 
 
 class DeadlockSummary(TypedDict):
@@ -182,13 +185,18 @@ def infer_previous_blocking_instruction(
 
 
 def analyze_cuda_samples(samples: list[CudaKernelSample]) -> HangAnalysisResult:
-    """Convert debugger snapshots into CUTracer records and classify the hang."""
+    """Convert debugger snapshots into CUTracer records and classify the hang.
+
+    Raises ``RuntimeError`` when this CUTracer package lacks the deadlock
+    analyzer that classifies the warps.
+    """
     kernel_name = next((s.kernel_name for s in samples if s.kernel_name), None)
     records = samples_to_trace_records(samples)
     if not records:
         return _make_no_records_result(kernel_name, len(samples), bool(samples))
 
-    analyzer = DeadlockAnalyzer()
+    analyzer_type, warp_status = _deadlock_backend()
+    analyzer = analyzer_type()
     for record in records:
         analyzer.process_record(record)
 
@@ -196,7 +204,7 @@ def analyze_cuda_samples(samples: list[CudaKernelSample]) -> HangAnalysisResult:
     active_statuses = [
         status
         for status in analyzer.warp_status.values()
-        if status != WarpStatus.EXITED
+        if status != warp_status.EXITED
     ]
     if not active_statuses:
         return _make_all_exited_result(kernel_name, len(samples), summary)
@@ -205,7 +213,11 @@ def analyze_cuda_samples(samples: list[CudaKernelSample]) -> HangAnalysisResult:
     notes = _build_analysis_notes(summary, is_hang)
 
     return HangAnalysisResult(
-        verdict=_classify_verdict(active_statuses, is_hang),
+        verdict=_classify_verdict(
+            has_looping=warp_status.LOOPING in active_statuses,
+            has_barrier=warp_status.BARRIER in active_statuses,
+            is_hang=is_hang,
+        ),
         kernel_name=kernel_name,
         sample_count=len(samples),
         total_warps=summary["total_warps"],
@@ -251,15 +263,34 @@ def render_hang_analysis(result: HangAnalysisResult) -> str:
     return "\n".join(lines)
 
 
+def _deadlock_backend() -> tuple[type[DeadlockAnalyzer], type[WarpStatus]]:
+    # Not `is_fbcode()`: the cuda-gdb scripts install this package from a fixed
+    # file list that has the deadlock analyzer but not `cutracer.shared_vars`.
+    try:
+        backend = importlib.util.find_spec("cutracer.analyze.fb.deadlock")
+    except ModuleNotFoundError as error:
+        if error.name != "cutracer.analyze.fb":
+            raise
+        backend = None
+    if backend is None:
+        raise RuntimeError(
+            "CUDA hang analysis needs CUTracer's deadlock analyzer, which this "
+            "CUTracer package does not include"
+        )
+    from cutracer.analyze.fb.deadlock.detection import DeadlockAnalyzer
+    from cutracer.analyze.fb.deadlock.types import WarpStatus
+
+    return DeadlockAnalyzer, WarpStatus
+
+
 def _classify_verdict(
-    active_statuses: list[WarpStatus],
+    *,
+    has_looping: bool,
+    has_barrier: bool,
     is_hang: bool,
 ) -> HangVerdict:
     if not is_hang:
         return HangVerdict.NO_HANG
-
-    has_looping = any(status == WarpStatus.LOOPING for status in active_statuses)
-    has_barrier = any(status == WarpStatus.BARRIER for status in active_statuses)
 
     if has_looping and has_barrier:
         return HangVerdict.MIXED

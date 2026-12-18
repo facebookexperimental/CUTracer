@@ -6,6 +6,9 @@
 
 // NVBit callback implementation details. Included once after the shared tool
 // state and launch geometry definitions in cutracer.cu.
+#include <cstdlib>
+#include <stdexcept>
+
 #include "plan_runtime.h"
 #include "runtime_identity.h"
 
@@ -147,19 +150,33 @@ static nlohmann::json identify_runtime_launch(CUcontext ctx, CUfunction func, ui
   auto& meta = get_or_create_kernel_func_metadata(func, ctx);
   identify_runtime_function(ctx, func, meta);
   if (meta.runtime_identity.is_null()) return result;
+  nlohmann::json attributes = {
+      {"grid", {dims.gridDimX, dims.gridDimY, dims.gridDimZ}},
+      {"block", {dims.blockDimX, dims.blockDimY, dims.blockDimZ}},
+      {"cluster_dim", {cluster.x, cluster.y, cluster.z}},
+      {"cluster_dim_source", cluster_dim_source_name(cluster.source)},
+      {"stream_handle", stream},
+      {"launch_kind", kind},
+      {"graph_node_handle", graph_handle},
+      {"graph_invocation", graph_invocation ? nlohmann::json(*graph_invocation) : nlohmann::json(nullptr)},
+      {"capture_selected", selected},
+      {"device_uuid", meta.runtime_identity.value("device_uuid", "")},
+      {"instrumentation_protocol", runtime_plan_requested.load() ? "cutracer.plan-runtime/1" : "legacy/v1"}};
+  // Read at every launch, so a program may name each collective before it
+  // launches it. The environment is process-wide and getenv races with a
+  // concurrent setenv: the program may change it only while no other thread
+  // launches, and launches from several threads at once share one value.
+  if (const char* tags = std::getenv("CUTRACER_GROUP_TAGS"); tags && *tags) {
+    try {
+      attributes["group_tags"] = cutracer::runtime_group_tags(tags);
+    } catch (const std::invalid_argument& error) {
+      attributes["group_tags"] = nullptr;
+      attributes["group_tags_error"] = error.what();
+    }
+  }
   runtime_event([&](auto& ledger) {
-    result = ledger.launch(
-        reinterpret_cast<uint64_t>(ctx), reinterpret_cast<uint64_t>(func), id,
-        {{"grid", {dims.gridDimX, dims.gridDimY, dims.gridDimZ}},
-         {"block", {dims.blockDimX, dims.blockDimY, dims.blockDimZ}},
-         {"cluster_dim", {cluster.x, cluster.y, cluster.z}},
-         {"cluster_dim_source", cluster_dim_source_name(cluster.source)},
-         {"stream_handle", stream},
-         {"launch_kind", kind},
-         {"graph_node_handle", graph_handle},
-         {"graph_invocation", graph_invocation ? nlohmann::json(*graph_invocation) : nlohmann::json(nullptr)},
-         {"capture_selected", selected},
-         {"instrumentation_protocol", runtime_plan_requested.load() ? "cutracer.plan-runtime/1" : "legacy/v1"}});
+    result =
+        ledger.launch(reinterpret_cast<uint64_t>(ctx), reinterpret_cast<uint64_t>(func), id, std::move(attributes));
   });
   return result;
 }

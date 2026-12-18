@@ -16,6 +16,7 @@ from typing import Any, Optional
 
 from cutracer.kernel_config import KernelConfig, parse_kernel_metadata
 from cutracer.query.reader import TraceReader
+from cutracer.shared_vars import is_fbcode
 from cutracer.types import TraceRecord
 
 
@@ -43,8 +44,8 @@ def build_analysis_context(
     Steps:
     1. Read all trace records
     2. Extract kernel_metadata (if present as first record)
-    3. Build PC -> source mapping (if cubin available)
-    4. Optionally extract full SASS text via nvdisasm
+    3. Build PC -> source mapping (if cubin available; internal builds only)
+    4. Optionally extract full SASS text via nvdisasm (internal builds only)
 
     Args:
         trace_path: Path to .ndjson or .ndjson.zst trace file.
@@ -65,7 +66,7 @@ def build_analysis_context(
     pc_mappings: dict[int, dict[str, Any]] = {}
     sass_text: Optional[str] = None
 
-    if kernel_config and kernel_config.cubin_path:
+    if kernel_config and kernel_config.cubin_path and is_fbcode():
         from cutracer.analyze.fb.source_mapping import (
             build_pc_source_mapping,
             get_sass_with_source_info,

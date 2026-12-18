@@ -10,7 +10,7 @@ dynamic = ["version"]
 description = "Python tools for CUTracer trace validation and analysis"
 requires-python = ">=3.10"
 authors = [
-    {name = "Yueming Hao", email = "yhao@meta.com"}
+    {name = "Yueming Hao"}
 ]
 readme = "README.md"
 license = "MIT"

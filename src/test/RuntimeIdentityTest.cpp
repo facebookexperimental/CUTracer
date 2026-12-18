@@ -4,9 +4,12 @@
  */
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <atomic>
+#include <clocale>
 #include <future>
 #include <memory>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -499,6 +502,88 @@ TEST(RuntimeIdentitySessionTest, FailedFinalWriteStillClosesTheSession) {
   fail = true;
   EXPECT_THROW(session.stop(), std::runtime_error);
   EXPECT_FALSE(session.active());
+}
+
+TEST(RuntimeGroupTagsTest, ParsesTheFourTagsInAnyOrder) {
+  const Json expected = {
+      {"run_id", "job-7/step:3"}, {"attempt_id", "0"}, {"communicator_generation", "2"}, {"collective_sequence", "41"}};
+  EXPECT_EQ(
+      cutracer::runtime_group_tags("collective_sequence=41,run_id=job-7/step:3,communicator_generation=2,attempt_id=0"),
+      expected);
+}
+
+TEST(RuntimeGroupTagsTest, RejectsMalformedTags) {
+  const std::vector<std::string> malformed = {
+      "",
+      "run_id=r,attempt_id=0,communicator_generation=0",
+      "run_id=r,attempt_id=0,communicator_generation=0,collective_sequence=1,rank=2",
+      "run_id=r,run_id=s,attempt_id=0,communicator_generation=0,collective_sequence=1",
+      "run_id=,attempt_id=0,communicator_generation=0,collective_sequence=1",
+      "run_id=a b,attempt_id=0,communicator_generation=0,collective_sequence=1",
+      "run_id=r,attempt_id=0,communicator_generation=0,collective_sequence=1,",
+      "run_id=r;attempt_id=0,communicator_generation=0,collective_sequence=1",
+      "run_id=" + std::string(257, 'r') + ",attempt_id=0,communicator_generation=0,collective_sequence=1",
+  };
+  for (const auto& text : malformed) {
+    EXPECT_THROW(cutracer::runtime_group_tags(text), std::invalid_argument) << text;
+  }
+}
+
+TEST(RuntimeGroupTagsTest, AcceptsOnlyAsciiValueCharacters) {
+  const std::string latin1 = "run_id=caf\xe9,attempt_id=0,communicator_generation=0,collective_sequence=1";
+  const std::string utf8 = "run_id=caf\xc3\xa9,attempt_id=0,communicator_generation=0,collective_sequence=1";
+  EXPECT_THROW(cutracer::runtime_group_tags(latin1), std::invalid_argument);
+  EXPECT_THROW(cutracer::runtime_group_tags(utf8), std::invalid_argument);
+  // The instrumented program may switch LC_CTYPE to a single-byte locale in
+  // which 0xE9 is a letter.
+  const std::string previous = std::setlocale(LC_CTYPE, nullptr);
+  for (const char* name : {"en_US.ISO-8859-1", "en_US.iso88591", "de_DE.ISO-8859-1"}) {
+    if (std::setlocale(LC_CTYPE, name) != nullptr) {
+      EXPECT_THROW(cutracer::runtime_group_tags(latin1), std::invalid_argument) << name;
+    }
+  }
+  std::setlocale(LC_CTYPE, previous.c_str());
+}
+
+TEST_F(RuntimeIdentityTest, MalformedGroupTagBytesStillAllowLaunchRecording) {
+  ledger.context_begin(1);
+  ledger.function(1, 2, 3, function_attributes());
+  const std::vector<std::pair<std::string, std::string>> cases = {
+      {"run_id=r,\xff\xfe,attempt_id=0,communicator_generation=0,collective_sequence=1",
+       "group tag 2 is not key=value"},
+      {"run_id=r,bogus\"\\\xff=1,attempt_id=0,communicator_generation=0,collective_sequence=1",
+       "group tag 2 has an unknown key"},
+      {"run_id=\xff,attempt_id=0,communicator_generation=0,collective_sequence=1",
+       "group tag 'run_id' needs 1-256 characters of [A-Za-z0-9._:/-]"},
+  };
+  uint64_t id = 0;
+  for (const auto& [text, expected] : cases) {
+    try {
+      cutracer::runtime_group_tags(text);
+      FAIL() << "accepted " << expected;
+    } catch (const std::invalid_argument& error) {
+      const auto launch = ledger.launch(1, 3, ++id, {{"group_tags", nullptr}, {"group_tags_error", error.what()}});
+      const auto event = Json::parse(events.back().dump());
+      EXPECT_EQ(event.at("type"), "launch");
+      EXPECT_EQ(event.at("data"), launch);
+      EXPECT_EQ(launch.at("group_tags_error"), expected);
+      EXPECT_TRUE(launch.at("group_tags").is_null());
+    }
+  }
+}
+
+TEST_F(RuntimeIdentityTest, GroupTagsAndDeviceAreBoundIntoTheLaunchKey) {
+  ledger.context_begin(1);
+  ledger.function(1, 2, 3, function_attributes());
+  const Json tags =
+      cutracer::runtime_group_tags("run_id=r,attempt_id=0,communicator_generation=0,collective_sequence=1");
+  auto a = ledger.launch(1, 3, 1, {{"group_tags", tags}, {"device_uuid", "aa"}});
+  auto b = ledger.launch(1, 3, 2, {{"group_tags", tags}, {"device_uuid", "aa"}});
+  EXPECT_EQ(a["group_tags"], tags);
+  EXPECT_NE(a["launch"], b["launch"]);
+  const auto key = a["launch"];
+  a.erase("launch");
+  EXPECT_EQ(key, cutracer::runtime_digest(a));
 }
 
 }  // namespace

@@ -7,6 +7,7 @@
 #include <picosha2.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cstdlib>
 #include <fstream>
 #include <sstream>
@@ -146,6 +147,51 @@ void RuntimeGraphTracker::clear(uint64_t context) {
 
 std::string runtime_digest(const Json& value) {
   return picosha2::hash256_hex_string(value.dump(-1, ' ', true));
+}
+
+Json runtime_group_tags(const std::string& text) {
+  static const std::vector<std::string> keys = {"run_id", "attempt_id", "communicator_generation",
+                                                "collective_sequence"};
+  // ASCII whatever the program's LC_CTYPE (std::isalnum follows the locale).
+  const auto valid = [](char c) {
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_' ||
+           c == ':' || c == '/' || c == '-';
+  };
+  if (text.size() > 4096) {
+    throw std::invalid_argument("group tags are longer than 4096 bytes");
+  }
+  Json tags = Json::object();
+  size_t start = 0;
+  for (size_t position = 1;; ++position) {
+    const auto comma = text.find(',', start);
+    const auto item = text.substr(start, comma == std::string::npos ? std::string::npos : comma - start);
+    const auto equals = item.find('=');
+    if (equals == std::string::npos) {
+      throw std::invalid_argument("group tag " + std::to_string(position) + " is not key=value");
+    }
+    const auto key = item.substr(0, equals);
+    const auto value = item.substr(equals + 1);
+    if (std::find(keys.begin(), keys.end(), key) == keys.end()) {
+      throw std::invalid_argument("group tag " + std::to_string(position) + " has an unknown key");
+    }
+    if (tags.contains(key)) {
+      throw std::invalid_argument("group tag '" + key + "' is given twice");
+    }
+    if (value.empty() || value.size() > 256 || !std::all_of(value.begin(), value.end(), valid)) {
+      throw std::invalid_argument("group tag '" + key + "' needs 1-256 characters of [A-Za-z0-9._:/-]");
+    }
+    tags[key] = value;
+    if (comma == std::string::npos) {
+      break;
+    }
+    start = comma + 1;
+  }
+  for (const auto& key : keys) {
+    if (!tags.contains(key)) {
+      throw std::invalid_argument("group tag '" + key + "' is missing");
+    }
+  }
+  return tags;
 }
 
 Json runtime_process_identity(const std::string& tool_sha256) {

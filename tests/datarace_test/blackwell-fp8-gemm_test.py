@@ -7,8 +7,8 @@ This script exists primarily as a *real-data SASS source* for the CUTracer
 ``reg_trace`` instrumentation path. The bundled
 ``blackwell_gemm_ws.matmul_kernel_tma_ws_blackwell`` kernel emits ``UTCQMMA``
 SASS on Blackwell (sm100) when its operand descriptors are FP8 e4m3, exercising
-the non-HMMA branch of CUTracer's ``collect_utc_mma_implicit_regs`` path
-introduced in D105661162.
+the non-HMMA branch of CUTracer's ``collect_utc_mma_implicit_regs``, which
+records the upper half (``URx+1``) of every ``gdesc`` descriptor operand.
 
 The script itself does not invoke CUTracer; it simply runs the kernel and
 verifies the results are within FP8 tolerance against an FP16 reference. The
@@ -18,14 +18,14 @@ Blackwell hardware. To capture a UTCQMMA trace, wrap the invocation with
 script>``.
 
 Notes:
-  * PyTorch on sm100 (as bundled in fbsource at the time of writing) does not
-    expose FP8 quantization/transpose CUDA kernels. We therefore construct the
+  * The PyTorch build used when this script was written does not expose FP8
+    quantization/transpose CUDA kernels on sm100. We therefore construct the
     FP8 tensors on CPU and move them to GPU rather than using ``.to(fp8)`` on
     a CUDA tensor.
   * The kernel from ``triton.language.extra.tlx.tutorials.blackwell_gemm_ws``
     uses hand-written TLX warp specialization (``tlx.async_tasks`` /
-    ``tlx.async_dot``) which compiles successfully on the Triton 3.5.0+fb
-    bundled in devgpu binaries, sidestepping the sm_100a / Triton 3.6+
+    ``tlx.async_dot``) which compiles successfully with the TLX-enabled
+    Triton 3.5.0+fb build, sidestepping the sm_100a / Triton 3.6+
     requirement that blocks automatic ``warp_specialize=True`` on FP8.
 """
 

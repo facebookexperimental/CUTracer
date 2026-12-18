@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+import importlib.util
 import json
 from collections.abc import Mapping
 from typing import Protocol
@@ -190,7 +191,6 @@ def _tritonbench_argv(
         )
     return [
         *target_argv,
-        "--",
         "--op",
         selector,
         "--metrics",
@@ -203,15 +203,25 @@ def _tritonbench_argv(
     ]
 
 
+# TritonBench's `run.py`, run from a TritonBench checkout (the entry's `cwd`).
+OSS_TRITONBENCH_LAUNCHER: tuple[str, ...] = ("python", "run.py")
+
+
+def default_tritonbench_launcher() -> tuple[str, ...]:
+    """The internal build's launcher when it is present, else `run.py`."""
+    if importlib.util.find_spec("cutracer.service.fb") is None:
+        return OSS_TRITONBENCH_LAUNCHER
+    from cutracer.service.fb.tritonbench_launcher import TRITONBENCH_LAUNCHER
+
+    return TRITONBENCH_LAUNCHER
+
+
 @dataclasses.dataclass(frozen=True)
 class TritonbenchCatalogAdapter:
-    target_argv: tuple[str, ...] = (
-        "buck2",
-        "--client-metadata",
-        "id=cutracer_service",
-        "run",
-        "@mode/opt",
-        "fbcode//pytorch/tritonbench:run",
+    # The command before TritonBench's own options, ending with any separator
+    # the launcher needs before them (Buck's `--`).
+    target_argv: tuple[str, ...] = dataclasses.field(
+        default_factory=default_tritonbench_launcher
     )
 
     def __post_init__(self) -> None:

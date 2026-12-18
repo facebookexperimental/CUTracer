@@ -198,8 +198,10 @@ When enabled, CUTracer writes a separate `kernel_events_*.ndjson` file. See
 | `CUTRACER_RUNTIME_IDENTITY` | string | unset | `1` writes a runtime identity manifest that binds each launch to its process, CUDA context, module, CUBIN bytes and function-relative instruction PCs |
 | `CUTRACER_RUN_ID` | string | unset | Recorded in the manifest as an unauthenticated run hint |
 | `CUTRACER_WORKER_ID` | string | unset | Recorded in the manifest as an unauthenticated worker hint |
+| `CUTRACER_GROUP_TAGS` | string | unset | Group tags recorded in every launch record: `run_id=R,attempt_id=A,communicator_generation=G,collective_sequence=S`, each key once, each value 1-256 characters of `[A-Za-z0-9._:/-]`. Read at each launch, so a program can set it before each collective it launches. The environment is process-wide and `setenv` is not thread-safe: change it only while no other thread launches a kernel or reads or changes the environment; launches from several threads at once see one shared value. A malformed value is recorded as `group_tags_error` with null tags. `cutracer trace --group-tags` sets it and the manifest |
 
 The manifest also records `RANK` and `WORLD_SIZE` as unauthenticated hints.
+Group tags say which launches of different processes belong to one collective step, so a cross-rank analysis can align their traces. Like the hints, they are what the program says: they never order one launch after another.
 An instrumentation plan enables the manifest automatically.
 Instrumented launches get trace files named after their launch record, and the
 trace header carries that record. See
@@ -296,6 +298,7 @@ CUDA/NVBit/driver versions must be compatible with your GPU.
 | `CUTRACER_DUMP_CUBIN` | Debug |
 | `CUTRACER_EXACT_KERNEL_CHECKSUM` | Targeted Capture |
 | `CUTRACER_EXACT_KERNEL_NAME` | Targeted Capture |
+| `CUTRACER_GROUP_TAGS` | Advanced — Runtime Identity |
 | `CUTRACER_HANG_CHECK_HITS` | Advanced — Deadlock Check Policy |
 | `CUTRACER_HANG_CHECK_INTERVAL_MS` | Advanced — Deadlock Check Policy |
 | `CUTRACER_HANG_MIN_STALL_S` | Advanced — Deadlock Check Policy |

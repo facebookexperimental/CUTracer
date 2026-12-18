@@ -33,6 +33,7 @@ from cutracer.service.contracts import (
     TraceAnalysisSeverity,
     TraceDetectorSummary,
 )
+from cutracer.shared_vars import is_fbcode
 
 if TYPE_CHECKING:
     # The OSS export has no fb/ packages, and the CLI imports this module there.
@@ -260,6 +261,11 @@ def _run_data_race_analyzer(
     *,
     tool_env: Mapping[str, str] | None = None,
 ) -> DeterministicAnalysisOutput:
+    if not is_fbcode():
+        raise RuntimeError(
+            "the deterministic data-race analyzer is not part of this CUTracer "
+            "package; pass an analyzer to run_trace_analysis"
+        )
     # Keep the heavyweight analyzer imports off service control-plane imports.
     from cutracer.analyze.fb.data_race.cli import analyze_data_race, violations_to_dict
 

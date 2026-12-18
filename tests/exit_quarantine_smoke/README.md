@@ -1,9 +1,10 @@
 # Exit-quarantine GPU smoke checks
 
-This workload requires SM90+ to run and validates the exit-quarantine runtime with bounded kernels. Its cluster-only device code is architecture-gated, and unsupported GPUs return skip code 77 rather than a false pass. Runtime cluster launch attributes follow the existing `cluster_delay_test` workload pattern, so the target also builds in the default SM80 sanity configuration. Run it through the source-built `cutracer` CLI, not through a manually injected shared library. Use the architecture flag for the GPU (`b200a` on GB200).
+This workload requires SM90+ to run and validates the exit-quarantine runtime with bounded kernels. Its cluster-only device code is architecture-gated, and unsupported GPUs return skip code 77 rather than a false pass. Runtime cluster launch attributes follow the existing `cluster_delay_test` workload pattern, so the program also builds for SM80. Build it for the GPU's architecture (`-arch=native` on the GPU host, or for example `-arch=sm_100a` for B200 and GB200), and run it through the `cutracer` CLI with `--cutracer-so` naming the `cutracer.so` that `make` built in this checkout, not through a manually injected shared library. From the repository root:
 
 ```sh
-buck2 run -c fbcode.nvcc_arch=b200a fbcode//triton/tools/CUTracer:cutracer -- trace -i random_delay --delay-enable-prob 0 --exit-quarantine-ns 100000 --kernel-timeout-s 5 --no-data-timeout-s 0 --output-dir /tmp/quarantine-basic -- buck2 run -c fbcode.nvcc_arch=b200a fbcode//triton/tools/CUTracer/tests/exit_quarantine_smoke:exit_quarantine_smoke -- basic
+nvcc -std=c++17 -arch=native -o /tmp/exit_quarantine_smoke tests/exit_quarantine_smoke/exit_quarantine_smoke.cu
+cutracer trace --cutracer-so ./lib/cutracer.so -i random_delay --delay-enable-prob 0 --exit-quarantine-ns 100000 --kernel-timeout-s 5 --no-data-timeout-s 0 --output-dir /tmp/quarantine-basic -- /tmp/exit_quarantine_smoke basic
 ```
 
 `basic` runs three direct launches with predicated warp exits and checks that live threads do not read poisoned shared memory. Repeating it with `INSTR_END=1` verifies that quarantine EXIT coverage is independent of the trace/delay instruction interval. Each launch should report one quarantined CTA and no changed words.

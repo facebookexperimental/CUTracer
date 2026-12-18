@@ -171,7 +171,7 @@ trace can be bound to the exact binary and launch that produced it.
 | `"context_begin"` / `"context_end"` | CUDA context creation and teardown | `context`, `handle`; `incomplete_launches` at the end |
 | `"module_begin"` / `"module_end"` | Module load, or the first launch from a module loaded before the tool | `module`, `context`, `handle`, `load_observed`, `api` |
 | `"function"` | First launch of a function | `function`, `function_handle`, `entry`, `cubin_sha256` of the dumped CUBIN bytes, `instructions` (`pc`, `bytes`, `opcode_index`, `sass` per instruction), `module_load_observed`, `device_uuid`, `sm_family`, CUDA binary and driver versions |
-| `"launch"` | Every direct launch or graph node launch | `launch`, `launch_id`, `kernel_ordinal`, `grid`, `block`, `cluster_dim`, `cluster_dim_source`, `launch_kind`, `graph_invocation`, `capture_selected` |
+| `"launch"` | Every direct launch or graph node launch | `launch`, `launch_id`, `kernel_ordinal`, `grid`, `block`, `cluster_dim`, `cluster_dim_source`, `launch_kind`, `graph_invocation`, `capture_selected`, `device_uuid`; `group_tags` when `CUTRACER_GROUP_TAGS` is set (null, with `group_tags_error`, when it does not parse) |
 | `"driver_completion"` | The launch's CUDA completion was observed | `launch`, `launch_id`, `context`, `kernel_completed`, `channel_drained`, `trace_footer_required` |
 | `"launch_incomplete"` | A context ended before a launch completed | `launch`, `reason` |
 | `"gap"` | Identity could not be established | `reason` |
@@ -184,6 +184,7 @@ The manifest contains host and device identifiers (process IDs, boot ID and
 GPU UUID). Driver completion is recorded separately from trace completion: a
 trace is complete only when its own `capture_completion` footer says so.
 
+- `group_tags` is the object `{run_id, attempt_id, communicator_generation, collective_sequence}` the program gave the launch (see [Configuration](Configuration.md#runtime-identity-manifest)). Equal tags in two processes say that the program meant their launches as one collective step; they are not evidence that either launch ran before, after or with the other. `device_uuid` is the GPU of the launch's context, the same value as its function record's.
 - A launch made with a CUDA runtime `CUkernel` is recorded under the
   context's `CUfunction`, the handle NVBit reports for graph nodes.
 - A graph node takes its cluster geometry from graph construction. When one

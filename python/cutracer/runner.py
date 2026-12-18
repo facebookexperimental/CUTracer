@@ -12,9 +12,11 @@ Usage:
 """
 
 import hashlib
+import importlib
 import importlib.resources as resources
 import os
 import platform
+import re
 import secrets
 import shutil
 import signal
@@ -72,6 +74,7 @@ class InstrumentationConfig:
     hang_min_stall_s: int = 0
     exit_quarantine_ns: int = 0
     nonblocking_launches: bool = False
+    group_tags: Optional[str] = None
     cwd: Optional[str] = None
     timeout: Optional[int] = None
     base_env: Optional[Mapping[str, str]] = None
@@ -293,14 +296,65 @@ def resolve_cutracer_so(
         click.echo(f"Using cutracer.so found at: {cwd_candidate}")
         return str(cwd_candidate)
 
-    raise click.ClickException(
-        "Could not find cutracer.so. Options:\n"
-        "  1. Use --cutracer-so /path/to/cutracer.so\n"
+    options = [
+        "  1. Use --cutracer-so /path/to/cutracer.so",
         "  2. Run from the CUTracer project root after 'make':\n"
-        "     cd CUTracer && cutracer trace ...\n"
-        "  3. (Internal) Use buck2 run (cutracer.so is bundled automatically):\n"
-        "     buck2 run fbcode//triton/tools/CUTracer:cutracer -- trace ..."
+        "     cd CUTracer && cutracer trace ...",
+    ]
+    internal_hint = _internal_cutracer_so_hint()
+    if internal_hint:
+        options.append(internal_hint)
+    raise click.ClickException(
+        "Could not find cutracer.so. Options:\n" + "\n".join(options)
     )
+
+
+def _internal_cutracer_so_hint() -> Optional[str]:
+    # Not `is_fbcode()`: this module is also built into narrow targets that
+    # carry neither `cutracer.shared_vars` nor the internal help text, so the
+    # help module is looked up when it is needed.
+    try:
+        help_module = importlib.import_module("cutracer.fb.help")  # @manual
+    except ModuleNotFoundError as error:
+        if error.name not in ("cutracer.fb", "cutracer.fb.help"):
+            raise
+        return None
+    hint: str = help_module.CUTRACER_SO_HINT
+    return hint
+
+
+GROUP_TAG_KEYS: tuple[str, ...] = (
+    "run_id",
+    "attempt_id",
+    "communicator_generation",
+    "collective_sequence",
+)
+_GROUP_TAG_VALUE = re.compile(r"[A-Za-z0-9._:/-]{1,256}")
+
+
+def parse_group_tags(text: str) -> dict[str, str]:
+    """The group tags of ``CUTRACER_GROUP_TAGS`` text, as the tool reads
+    them: ``key=value`` pairs separated by commas, each of ``GROUP_TAG_KEYS``
+    exactly once, each value 1-256 characters of ``[A-Za-z0-9._:/-]``.
+    Raises ValueError otherwise."""
+    tags: dict[str, str] = {}
+    for position, item in enumerate(text.split(","), start=1):
+        key, equals, value = item.partition("=")
+        if not equals:
+            raise ValueError(f"group tag {position} is not key=value")
+        if key not in GROUP_TAG_KEYS:
+            raise ValueError(f"group tag {position} has an unknown key")
+        if key in tags:
+            raise ValueError(f"group tag {key!r} is given twice")
+        if not _GROUP_TAG_VALUE.fullmatch(value):
+            raise ValueError(
+                f"group tag {key!r} needs 1-256 characters of [A-Za-z0-9._:/-]"
+            )
+        tags[key] = value
+    missing = [key for key in GROUP_TAG_KEYS if key not in tags]
+    if missing:
+        raise ValueError(f"group tags {', '.join(missing)} are missing")
+    return tags
 
 
 def build_cutracer_env(
@@ -344,8 +398,11 @@ def build_cutracer_env(
     use_bundled_cuda_tools: bool = True,
     exact_kernel_name: Optional[str] = None,
     exact_kernel_checksum: Optional[str] = None,
+    group_tags: Optional[str] = None,
 ) -> dict:
     """Build environment dict with CUTracer variables."""
+    if group_tags is not None:
+        parse_group_tags(group_tags)
     if nonblocking_launches:
         serial = [
             name
@@ -451,6 +508,10 @@ def build_cutracer_env(
     env["CUTRACER_HANG_MIN_STALL_S"] = str(hang_min_stall_s)
     env["CUTRACER_EXIT_QUARANTINE_NS"] = str(exit_quarantine_ns)
     env["CUTRACER_NONBLOCKING_LAUNCHES"] = "1" if nonblocking_launches else "0"
+    if group_tags is not None:
+        # The launch records of the runtime identity manifest carry the tags.
+        env["CUTRACER_GROUP_TAGS"] = group_tags
+        env["CUTRACER_RUNTIME_IDENTITY"] = "1"
 
     # NVBit launches nvdisasm after importlib's resource context has exited.
     # Zip/PEX resources therefore need a persistent path, not the temporary
@@ -531,6 +592,7 @@ def _resolve_and_build_env(
         nonblocking_launches=config.nonblocking_launches,
         base_env=config.base_env,
         use_bundled_cuda_tools=config.use_bundled_cuda_tools,
+        group_tags=config.group_tags,
     )
     return so_path, run_env
 
@@ -865,12 +927,23 @@ def _print_config_summary(env: dict) -> None:
         "CUTRACER_HANG_MIN_STALL_S",
         "CUTRACER_EXIT_QUARANTINE_NS",
         "CUTRACER_NONBLOCKING_LAUNCHES",
+        "CUTRACER_RUNTIME_IDENTITY",
+        "CUTRACER_GROUP_TAGS",
     ]
     click.echo("=" * 60)
     click.echo("CUTracer Configuration:")
     for key in cutracer_keys:
-        if key in env:
-            click.echo(f"  {key} = {env[key]}")
+        if key not in env:
+            continue
+        value = env[key]
+        if key == "CUTRACER_GROUP_TAGS" and value:
+            # Inherited tags can contain undecodable bytes. Leave them for the
+            # runtime to diagnose on each launch, but never print them verbatim.
+            try:
+                parse_group_tags(value)
+            except ValueError as error:
+                value = f"<invalid: {error}>"
+        click.echo(f"  {key} = {value}")
     click.echo("=" * 60)
 
 
@@ -1141,6 +1214,17 @@ _CUTRACER_OPTIONS = [
         "Mixed static/dynamic shared-memory layouts, graph capture/build/launch, "
         "instrumentation plans and legacy launch APIs are rejected.",
     ),
+    click.option(
+        "--group-tags",
+        default=None,
+        help="Name the launches of this process for cross-rank alignment: "
+        "'run_id=R,attempt_id=A,communicator_generation=G,collective_sequence=S', "
+        "each value 1-256 characters of [A-Za-z0-9._:/-]. Sets "
+        "CUTRACER_GROUP_TAGS and turns on the runtime identity manifest, whose "
+        "launch records carry the tags; the program may change "
+        "CUTRACER_GROUP_TAGS before each launch. Tags only name launches: they "
+        "do not order anything.",
+    ),
 ]
 
 
@@ -1189,6 +1273,7 @@ def trace_command(
     hang_min_stall_s: int,
     nonblocking_launches: bool,
     exit_quarantine_ns: int,
+    group_tags: Optional[str],
     cmd: tuple,
 ) -> None:
     """Trace a CUDA application with CUTracer.
@@ -1303,6 +1388,7 @@ def trace_command(
         hang_min_stall_s=hang_min_stall_s,
         nonblocking_launches=nonblocking_launches,
         exit_quarantine_ns=exit_quarantine_ns,
+        group_tags=group_tags,
         capture_output=False,
         shell=True,
     )

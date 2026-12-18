@@ -2,6 +2,7 @@
 
 """Tests for cutracer.runner module."""
 
+import io
 import os
 import shutil
 import subprocess
@@ -9,7 +10,7 @@ import sys
 import tempfile
 import time
 import unittest
-from contextlib import nullcontext
+from contextlib import nullcontext, redirect_stdout
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -19,8 +20,10 @@ from cutracer.runner import (
     _BundledCudaTools,
     _persist_extracted_cuda_tools,
     _persist_extracted_so,
+    _print_config_summary,
     _resolve_bundled_cuda_tools,
     InstrumentationConfig,
+    parse_group_tags,
     resolve_cutracer_so,
     run_instrumented_target,
     run_process_group,
@@ -101,6 +104,7 @@ class ResolveCutracerSoAllFailTest(unittest.TestCase):
                         resolve_cutracer_so()
                     self.assertIn("Could not find cutracer.so", ctx.exception.message)
                     self.assertIn("--cutracer-so", ctx.exception.message)
+                    self.assertNotIn("buck2", ctx.exception.message)
             finally:
                 os.chdir(original_cwd)
 
@@ -391,6 +395,91 @@ class BuildCutracerEnvTest(unittest.TestCase):
             nonblocking_launches=True,
         )
         self.assertEqual(env["CUTRACER_NONBLOCKING_LAUNCHES"], "1")
+
+    @patch("cutracer.runner.resources")
+    def test_group_tags_turn_on_the_runtime_identity(
+        self, mock_resources: MagicMock
+    ) -> None:
+        mock_resources.files.side_effect = ModuleNotFoundError("no resource")
+        tags = "run_id=r1,attempt_id=0,communicator_generation=3,collective_sequence=7"
+
+        def env_with(group_tags: str | None) -> dict:
+            return _build_cutracer_env(
+                cutracer_so="/path/to/cutracer.so",
+                instrument="reg_trace",
+                analysis=None,
+                kernel_filters=None,
+                instr_categories=None,
+                trace_format=None,
+                output_dir=None,
+                verbose=None,
+                zstd_level=None,
+                delay_ns=None,
+                base_env={},
+                group_tags=group_tags,
+            )
+
+        env = env_with(tags)
+        self.assertEqual(env["CUTRACER_GROUP_TAGS"], tags)
+        self.assertEqual(env["CUTRACER_RUNTIME_IDENTITY"], "1")
+        self.assertNotIn("CUTRACER_GROUP_TAGS", env_with(None))
+        with self.assertRaises(ValueError):
+            env_with("run_id=r1")
+
+
+class ParseGroupTagsTest(unittest.TestCase):
+    def test_parses_every_tag_in_any_order(self) -> None:
+        self.assertEqual(
+            parse_group_tags(
+                "collective_sequence=41,run_id=job-7/step:3,"
+                "communicator_generation=2,attempt_id=0"
+            ),
+            {
+                "collective_sequence": "41",
+                "run_id": "job-7/step:3",
+                "communicator_generation": "2",
+                "attempt_id": "0",
+            },
+        )
+
+    def test_rejects_what_the_tool_rejects(self) -> None:
+        complete = "attempt_id=0,communicator_generation=0,collective_sequence=1"
+        for text in (
+            "",
+            "run_id=r,attempt_id=0,communicator_generation=0",
+            f"run_id=r,{complete},rank=2",
+            f"run_id=r,run_id=s,{complete}",
+            f"run_id=,{complete}",
+            f"run_id=a b,{complete}",
+            f"run_id=café,{complete}",
+            os.fsdecode(b"run_id=\xff,") + complete,
+            f"run_id=r,{complete},",
+            f"run_id={'r' * 257},{complete}",
+        ):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                parse_group_tags(text)
+
+    def test_malformed_items_are_identified_by_position(self) -> None:
+        for raw, expected in (
+            (b"run_id=r,\xff\xfe", "group tag 2 is not key=value"),
+            (b"run_id=r,bogus\xff=1", "group tag 2 has an unknown key"),
+        ):
+            with self.subTest(raw=raw):
+                with self.assertRaises(ValueError) as raised:
+                    parse_group_tags(os.fsdecode(raw))
+                self.assertEqual(str(raised.exception), expected)
+
+    def test_summary_does_not_echo_or_replace_invalid_inherited_tags(self) -> None:
+        raw = b"run_id=r,\xff=1"
+        env = {"CUTRACER_GROUP_TAGS": os.fsdecode(raw)}
+        with redirect_stdout(io.StringIO()) as output:
+            _print_config_summary(env)
+        self.assertIn(
+            "CUTRACER_GROUP_TAGS = <invalid: group tag 2 has an unknown key>",
+            output.getvalue(),
+        )
+        self.assertTrue(output.getvalue().isascii())
+        self.assertEqual(os.fsencode(env["CUTRACER_GROUP_TAGS"]), raw)
 
     @patch("cutracer.runner._resolve_bundled_cuda_tools")
     def test_sets_persistent_cuda_tool_paths(self, resolve_tools) -> None:

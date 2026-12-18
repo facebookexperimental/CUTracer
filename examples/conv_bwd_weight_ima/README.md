@@ -100,11 +100,13 @@ DISABLE_PTXAS_OPT=1 compute-sanitizer --tool memcheck python mini_repro_bwd_weig
 # ERROR SUMMARY: 0 errors
 ```
 
+The CUTracer runs need the `cutracer` command (`pip install ./python`) and `lib/cutracer.so` (`make`), both from the CUTracer repository root; see the [main README](../../readme.md). Run them from this directory and point `--cutracer-so` at the library.
+
 Capture the per-lane OOB addresses at the faulting load with CUTracer
 (`mem_addr_trace`):
 
 ```bash
-buck2 run //triton/tools/CUTracer:cutracer -c fbcode.nvcc_arch=b200a -- trace \
+cutracer trace --cutracer-so ../../lib/cutracer.so \
     --instrument mem_addr_trace \
     --kernel-filters triton_convolution2d_bwd_weight \
     --output-dir /tmp/ct_mem \
@@ -114,7 +116,7 @@ buck2 run //triton/tools/CUTracer:cutracer -c fbcode.nvcc_arch=b200a -- trace \
 Trace the bad address back to its source registers (`reg_trace`):
 
 ```bash
-buck2 run //triton/tools/CUTracer:cutracer -c fbcode.nvcc_arch=b200a -- trace \
+cutracer trace --cutracer-so ../../lib/cutracer.so \
     --instrument reg_trace \
     --kernel-filters triton_convolution2d_bwd_weight \
     --output-dir /tmp/ct_reg \

@@ -21,8 +21,8 @@ import torch._inductor.config as inductor_config
 # Setting only TORCHINDUCTOR_COMPILE_THREADS=1 is not enough: the env var is
 # read once via decide_compile_threads() and cached on inductor_config, so any
 # earlier inductor touch in the same process would make it a no-op. Override
-# the config attribute directly. Same root-cause + fix shape as D105902628 in
-# tritonparse.
+# the config attribute directly. tritonparse fixed the same failure the same way
+# (https://github.com/meta-pytorch/tritonparse/pull/412).
 inductor_config.compile_threads = 1
 
 

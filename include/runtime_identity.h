@@ -145,4 +145,13 @@ class RuntimeIdentitySession {
 std::string runtime_digest(const nlohmann::json& value);
 nlohmann::json runtime_process_identity(const std::string& tool_sha256);
 
+// The group tags a caller gives a launch (CUTRACER_GROUP_TAGS):
+// "run_id=R,attempt_id=A,communicator_generation=G,collective_sequence=S",
+// each key once, each value 1-256 ASCII characters of [A-Za-z0-9._:/-]. Returns
+// the tags as an object of strings; throws std::invalid_argument otherwise,
+// with a message that names a tag by its position or by a known key, never by
+// the unvalidated text (the message is recorded in the JSON manifest). Tags
+// only name a launch: they are not evidence of order between launches.
+nlohmann::json runtime_group_tags(const std::string& text);
+
 }  // namespace cutracer

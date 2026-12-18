@@ -9,9 +9,7 @@ subprocess and asserts that the script reports no failed runs in its default
 state (the intentional ``tlx.clock64()`` spin-wait is commented out, so the
 TMEM WAR data race should not manifest).
 
-This target is tagged ``local_only`` because Blackwell (sm100) is not yet
-available on Remote Execution platforms, so it must run on a local devGPU/
-devserver with a Blackwell card.
+It needs a Blackwell (sm100) GPU on the machine that runs it.
 """
 
 import os

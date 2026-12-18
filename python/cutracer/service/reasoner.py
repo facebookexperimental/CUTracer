@@ -1,4 +1,4 @@
-"""Structured session reasoner shared by Local and Sandcastle jobs."""
+"""Structured session reasoner shared by local and remote reasoning jobs."""
 
 from __future__ import annotations
 

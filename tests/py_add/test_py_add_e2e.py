@@ -11,9 +11,9 @@ instruments and traces GPU kernels across all three trace formats:
 
 Also validates kernel filter functionality and cross-format consistency.
 
-This is the Buck equivalent of the GitHub CI tests:
-  - test_py_add_with_kernel_filters (from .ci/run_tests.sh)
-  - test_trace_formats (from .ci/run_tests.sh)
+It mirrors two tests of the GitHub CI script ``.ci/run_tests.sh``:
+  - test_py_add_with_kernel_filters
+  - test_trace_formats
 
 Equivalent CLI usage::
 
@@ -59,36 +59,9 @@ Environment Variables
 TEST_KEEP_OUTPUT=1
     Skip the final rmtree in tearDownClass and print the preserved paths
     plus a cleanup command to stderr. Useful for debugging test failures
-    or inspecting produced traces interactively.
-
-    CAVEAT: under ``buck2 test`` with remote-execution, the sandbox
-    container is wiped after the test ends regardless of this flag. To
-    actually keep files around, run the test locally with::
-
-        # Run all tests in this file
-        TEST_KEEP_OUTPUT=1 buck2 run \\
-            fbcode//triton/tools/CUTracer/tests/py_add:test_py_add_e2e
-
-        # Run a single test by regex (fb's PAR runner uses -r, NOT -k)
-        TEST_KEEP_OUTPUT=1 buck2 run \\
-            fbcode//triton/tools/CUTracer/tests/py_add:test_py_add_e2e -- \\
-            -r test_kernel_filter_reg_trace
-
-        # Run a single test by fully-qualified dotted path
-        TEST_KEEP_OUTPUT=1 buck2 run \\
-            fbcode//triton/tools/CUTracer/tests/py_add:test_py_add_e2e -- \\
-            triton.tools.CUTracer.tests.py_add.test_py_add_e2e.TestPyAddE2E.test_kernel_filter_reg_trace
-
-        # List discovered tests (also useful to learn the dotted path)
-        buck2 run \\
-            fbcode//triton/tools/CUTracer/tests/py_add:test_py_add_e2e -- \\
-            --list-tests
-
-    Note: fb's ``python_unittest_remote_gpu`` PAR runner uses ``-r REGEX``
-    for filtering (NOT ``-k`` like vanilla ``python -m unittest``). Bare
-    ``TestPyAddE2E.<method>`` is interpreted as a module name and fails;
-    use either the full ``triton.tools.CUTracer.tests.py_add.test_py_add_e2e.<...>``
-    dotted path or the ``-r`` regex.
+    or inspecting produced traces interactively. A test runner that runs
+    the test in a sandbox it discards afterwards removes the files
+    regardless of this flag; run the test locally to keep them.
 """
 
 import json

@@ -9,7 +9,7 @@ data races are reliably detected.
 
 Equivalent CLI usage::
 
-    buck2 run fbcode//triton/tools/CUTracer:cutracer -- trace \\
+    cutracer trace \\
         -i random_delay -a random_delay --delay-ns 10000 \\
         -k matmul_kernel_bug1_late_barrier_a \\
         -- python hopper-gemm-ws_data_race_test.py --bug 1 --iters 10

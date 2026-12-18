@@ -31,9 +31,9 @@ import hypothesis
 import numpy
 import pytest
 import torch
-import triton  # @manual=//triton:triton
+import triton
 from cutracer.oracle.cli import numerics_capture_path, pytest_oracle
-from triton.runtime.autotuner import Autotuner  # @manual=//triton:triton
+from triton.runtime.autotuner import Autotuner
 
 _NAMES = itertools.count()
 _SCRUBBED = ("PYTEST_CURRENT_TEST", "RANK", "LOCAL_RANK")

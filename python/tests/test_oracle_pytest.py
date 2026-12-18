@@ -29,9 +29,6 @@ from unittest import mock
 from click.testing import CliRunner
 from cutracer.oracle.cli import loaded_oracle, oracle_command
 
-# The worker mode imports pytest at run time; RealPytestWorkerTest runs it here.
-# @dep=fbsource//third-party/pypi/pytest:pytest
-
 NODE = "tests/test_x.py::test_y"
 REPRODUCED, PASSED, INCOMPLETE = 0, 1, 2
 

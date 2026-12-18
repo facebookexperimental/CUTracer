@@ -282,7 +282,7 @@ class CrossValidation:
 
 @dataclasses.dataclass
 class ArtifactRef:
-    """A portable reference to an artifact produced by MAST or a local run."""
+    """A portable reference to an artifact from a remote experiment or a local run."""
 
     uri: str
     relative_path: str = ""
@@ -391,7 +391,7 @@ class ExplainInput:
 
 @dataclasses.dataclass
 class ExplainReport:
-    """explain output; the Local and Sandcastle runners produce the same shape."""
+    """explain output; the local and remote reasoning runners produce the same shape."""
 
     root_cause: str
     race_class: RaceClass

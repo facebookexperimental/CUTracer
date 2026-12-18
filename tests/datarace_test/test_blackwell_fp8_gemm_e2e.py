@@ -6,12 +6,10 @@ Local-only E2E test wrapper for the Blackwell FP8 GEMM driver.
 Runs ``blackwell-fp8-gemm_test.py`` (bundled as a resource) as a subprocess
 and asserts that all iterations pass within FP8 tolerance. The driver script
 launches the upstream TLX warp-specialized Blackwell GEMM kernel with FP8
-(e4m3) inputs, which emits ``UTCQMMA`` SASS — the non-HMMA alias whose
-descriptor URh+1 collection was fixed in D105661162.
+(e4m3) inputs, which emits ``UTCQMMA`` SASS — the non-HMMA alias for which
+CUTracer records the upper half (``URh+1``) of each descriptor register.
 
-This target is tagged ``local_only`` because Blackwell (sm100) is not yet
-available on Remote Execution platforms, so it must run on a local devGPU/
-devserver with a Blackwell card.
+It needs a Blackwell (sm100) GPU on the machine that runs it.
 """
 
 import os

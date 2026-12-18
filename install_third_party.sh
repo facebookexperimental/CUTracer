@@ -23,7 +23,7 @@ NVBIT_VERSION="${NVBIT_VERSION:-$NVBIT_MIN_VERSION}"
 JSON_VERSION="${JSON_VERSION:-3.12.0}"
 RAPIDJSON_VERSION="${RAPIDJSON_VERSION:-1.1.0}"
 
-# Match fbsource//third-party/picosha2/METADATA.bzl and its checked-in header.
+# PicoSHA2 release and the SHA-256 of its picosha2.h; update both together.
 PICOSHA2_VERSION="1.0.1"
 PICOSHA2_SHA256="b13c180161ffac8d0adc81e033e493c409457c4d1258ab9781ac80579ba3bdd8"
 

@@ -1,4 +1,4 @@
-"""Event-driven ports for the MAST/Sandcastle deployment driver."""
+"""Event-driven ports for the distributed experiment and reasoning driver."""
 
 from __future__ import annotations
 
@@ -150,7 +150,7 @@ class DistributedCoordinator:
     def _dispatch(self, transition: Transition) -> AnalysisSession:
         session = transition.session
         # Validated before anything is dispatched: a violation discovered
-        # mid-loop would leave a submitted MAST job behind an error.
+        # mid-loop would leave a submitted experiment job behind an error.
         pending_triage = any(
             effect.kind == EffectKind.RUN_TRIAGE for effect in transition.effects
         )

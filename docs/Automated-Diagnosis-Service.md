@@ -20,10 +20,7 @@ initial campaign
                               `------> next AI turn
 ```
 
-The two initial sources are peers. A clean sanitizer result never suppresses
-random-delay stress. A local backend may serialize them on one GPU, while a
-distributed backend may submit them concurrently on MAST; both deliver the same
-typed completion events to `session.py`.
+The two initial sources are peers. A clean sanitizer result never suppresses random-delay stress. A local backend may serialize them on one GPU, while a distributed backend may submit them concurrently to a GPU experiment executor; both deliver the same typed completion events to `session.py`.
 
 `cutracer.stress` records a unique delay config for every random-delay attempt and
 retains the config whose correctness oracle reproduced the issue. The typed
@@ -39,12 +36,7 @@ only from a previously saved `TriggeringDelayConfig` plus its approved oracle.
 Missing config is rejected before dispatch; the reducer never synthesizes a
 default config or launches random-delay discovery implicitly.
 
-The pure state machine returns effects rather than performing infrastructure
-calls. `cutracer diagnose` interprets them synchronously for Local.
-`cutracer.service.distributed` persists the session before dispatching MAST
-experiments or a short-lived
-Sandcastle reasoning turn. No MAST process calls Claude, and no Sandcastle worker
-waits for a long-running GPU job.
+The pure state machine returns effects rather than performing infrastructure calls. `cutracer diagnose` interprets them synchronously for Local. `cutracer.service.distributed` persists the session before dispatching experiments to the experiment executor or a short-lived turn to the reasoning executor. No experiment job calls Claude, and no reasoning turn waits for a long-running GPU job.
 
 Local diagnosis requires the immutable identity of the CUDA/Triton toolchain:
 
@@ -54,11 +46,7 @@ cutracer diagnose work_unit.json \
   --out report.json
 ```
 
-Distributed session updates use revisioned compare-and-swap. Pending experiment
-specs are part of the durable session so `resume()` can safely re-submit them;
-MAST, Sandcastle, and report adapters must deduplicate their stable dispatch
-keys. A Sandcastle decision includes the revision it analyzed, so a late result
-cannot overwrite a newer round.
+Distributed session updates use revisioned compare-and-swap. Pending experiment specs are part of the durable session so `resume()` can safely re-submit them; experiment, reasoning, and report adapters must deduplicate their stable dispatch keys. A reasoning decision includes the revision it analyzed, so a late result cannot overwrite a newer round.
 
 ## Runtime ownership
 
@@ -69,18 +57,11 @@ cannot overwrite a newer round.
   with the current Python package.
 - `cutracer.service.session`: backend-independent state transitions, budgets,
   and idempotency.
-- `cutracer.service.reasoner`: structured
-  `FINAL | FOLLOWUP_REQUIRED | INCONCLUSIVE` output;
-  model output cannot supply arbitrary shell commands. Artifact content is read
-  through a bounded loader; Local reads `file://` artifacts and Sandcastle can
-  inject a loader for materialized remote artifacts.
+- `cutracer.service.reasoner`: structured `FINAL | FOLLOWUP_REQUIRED | INCONCLUSIVE` output; model output cannot supply arbitrary shell commands. Artifact content is read through a bounded loader; Local reads `file://` artifacts and a remote reasoning executor can inject a loader for materialized remote artifacts.
 - `cutracer.service.runner`: Local driver used by `cutracer diagnose`.
-- `cutracer.service.distributed`: MAST/Sandcastle/store/report deployment ports.
+- `cutracer.service.distributed`: experiment-executor, reasoning-executor, session-store and report deployment ports.
 
-An externally scheduled producer, such as a weekly TritonBench CUTracer MAST
-run, should upload its artifacts and deliver the same typed experiment-result
-event to the coordinator. Reading Manifold is therefore a deployment ingest
-adapter, not a second execution mode in the GPU experiment APIs.
+An externally scheduled producer, such as a weekly TritonBench CUTracer run, should upload its artifacts and deliver the same typed experiment-result event to the coordinator. Reading the producer's artifact store is therefore a deployment ingest adapter, not a second execution mode in the GPU experiment APIs.
 
 All portable artifacts use `ArtifactRef`. Local paths are materialized only in
 the local adapter; distributed producers must upload them and replace the URI

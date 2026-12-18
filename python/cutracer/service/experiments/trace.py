@@ -552,9 +552,10 @@ def _config_pc_offsets(
 ) -> list[str]:
     """Resolve enabled PCs from the caller's verified config snapshot.
 
-    MAST verifies/materializes the input artifact before entering this adapter
-    and passes that immutable snapshot via ``resolved_config_path``.  Local
-    callers retain the legacy direct-local-artifact fallback.
+    A remote experiment executor verifies/materializes the input artifact before
+    entering this adapter and passes that immutable snapshot via
+    ``resolved_config_path``.  Local callers retain the legacy
+    direct-local-artifact fallback.
     """
     config_path = _resolved_trace_config_path(
         spec,
@@ -657,8 +658,8 @@ def _stage_resume_artifacts(
         if basename in seen:
             raise ValueError(f"resumed trace has duplicate artifact: {basename!r}")
         seen.add(basename)
-        # A sealed MAST checkpoint intentionally rewrites ``uri`` to its
-        # Manifold location.  Restore has already materialized each declared
+        # A sealed remote checkpoint intentionally rewrites ``uri`` to its
+        # artifact-store location.  Restore has already materialized each declared
         # basename under ``out_dir``; reconstruct a local reference while
         # retaining the sealed hash/size, then verify and snapshot those bytes
         # before analysis.
