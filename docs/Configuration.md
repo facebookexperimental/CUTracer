@@ -20,6 +20,7 @@ CUTracer is configured entirely through environment variables. This page is the 
 | `reg_trace` | Medium 🔬 | Collects per-thread register values including uniform registers |
 | `mem_addr_trace` | Heavy 🧠 | Collects 32-lane memory access addresses |
 | `mem_value_trace` | Heaviest 💾 | Collects memory addresses + values (up to 128-bit per lane), plus memory space, load/store direction, and access width |
+| `load_value_trace` | Light 🎯 | The value each strong load or value-returning atomic returned, from its destination registers after it (no memory re-read) |
 | `tma_trace` | Medium 📦 | TMA transfer tracing (NVBit-parsed TMA parameter handle) for TMA instructions on Hopper/Blackwell GPUs |
 | `random_delay` | Low 🔀 | Injects delays before synchronization instructions for data race detection |
 

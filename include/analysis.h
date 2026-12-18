@@ -150,6 +150,8 @@ struct KernelFuncMetadata {
   std::string cubin_sha256;
   size_t instruction_count = 0;
   size_t reg_trace_instruction_count = 0;
+  // Opcode ids of the root function's instructions load_value_trace records.
+  std::vector<int> load_value_opcodes;
   size_t instrumentation_errors = 0;
   uint64_t func_addr = 0;       // nvbit_get_func_addr()
   int nregs = 0;                // CU_FUNC_ATTRIBUTE_NUM_REGS

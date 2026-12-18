@@ -14,6 +14,7 @@ Schema files are located in the 'schemas/' subdirectory:
 - mem_value_trace.schema.json: Schema for MSG_TYPE_MEM_VALUE_ACCESS records
 - mem_addr_trace.schema.json: Schema for MSG_TYPE_MEM_ADDR_ACCESS records
 - tma_trace.schema.json: Schema for MSG_TYPE_TMA_ACCESS records
+- load_value_trace.schema.json: Schema for MSG_TYPE_LOAD_VALUE records
 - opcode_only.schema.json: Schema for opcode-only trace records
 - cuda_gdb_opcode_only.schema.json: Schema for cuda-gdb opcode_only records
 - plan_applied.schema.json, plan_observation.schema.json and
@@ -75,6 +76,7 @@ MEM_ACCESS_SCHEMA: dict[str, Any] = _load_schema("mem_trace")
 MEM_VALUE_TRACE_SCHEMA: dict[str, Any] = _load_schema("mem_value_trace")
 MEM_ADDR_TRACE_SCHEMA: dict[str, Any] = _load_schema("mem_addr_trace")
 TMA_TRACE_SCHEMA: dict[str, Any] = _load_schema("tma_trace")
+LOAD_VALUE_TRACE_SCHEMA: dict[str, Any] = _load_schema("load_value_trace")
 OPCODE_ONLY_SCHEMA: dict[str, Any] = _load_schema("opcode_only")
 DEBUGGER_OPCODE_ONLY_SCHEMA: dict[str, Any] = _load_schema("cuda_gdb_opcode_only")
 DELAY_CONFIG_SCHEMA: dict[str, Any] = _load_schema("delay_config")
@@ -95,6 +97,7 @@ SCHEMAS_BY_TYPE: dict[str, dict[str, Any]] = {
     "mem_value_trace": MEM_VALUE_TRACE_SCHEMA,
     "mem_addr_trace": MEM_ADDR_TRACE_SCHEMA,
     "tma_trace": TMA_TRACE_SCHEMA,
+    "load_value_trace": LOAD_VALUE_TRACE_SCHEMA,
     "opcode_only": OPCODE_ONLY_SCHEMA,
     "kernel_metadata": KERNEL_METADATA_SCHEMA,
     "capture_completion": CAPTURE_COMPLETION_SCHEMA,

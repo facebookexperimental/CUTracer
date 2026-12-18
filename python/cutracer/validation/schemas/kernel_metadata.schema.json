@@ -121,6 +121,7 @@
               "type": "integer",
               "minimum": 0
             },
+            "load_value_opcodes": {"$ref": "#/definitions/load_value_opcodes"},
             "instrumentation_errors": {
               "type": "integer",
               "minimum": 0
@@ -157,6 +158,7 @@
             "protocol": {
               "const": "cutracer.plan-runtime/1"
             },
+            "load_value_opcodes": {"$ref": "#/definitions/load_value_opcodes"},
             "applied_plan_required": {
               "const": true
             }
@@ -305,7 +307,7 @@
       "type": "array",
       "items": {
         "type": "string",
-        "enum": ["opcode_only", "reg_trace", "mem_addr_trace", "mem_value_trace", "tma_trace", "random_delay"]
+        "enum": ["opcode_only", "reg_trace", "mem_addr_trace", "mem_value_trace", "tma_trace", "random_delay", "load_value_trace"]
       },
       "description": "Effective enabled instrumentation modes after init_analysis() if/else precedence (e.g. proton_instr_histogram auto-adds opcode_only, deadlock_detection auto-adds reg_trace). Reflects what the trace actually contains, not what the user typed. Optional for backward compat with pre-Diff-2 traces; absence is treated as 'unknown' by contract_check (INFO exit + rerun guidance)."
     },
@@ -327,10 +329,14 @@
         "tma_trace": {
           "type": "string",
           "enum": ["BEFORE", "AFTER"]
+        },
+        "load_value_trace": {
+          "type": "string",
+          "enum": ["AFTER"]
         }
       },
       "additionalProperties": false,
-      "description": "Effective capture position, before or after the instruction executes, of each enabled mode whose records describe one execution of their instruction, as the instrumentation configuration (CUTRACER_INSTRUMENT_IPOINT, CUTRACER_INSTRUMENT_IPOINT_UNIFORM) resolves it: reg_trace and mem_addr_trace default to BEFORE, mem_value_trace to AFTER, and tma_trace is always BEFORE. A mode is present only when enabled. Optional for legacy traces, which record reg_trace at most; an absent mode's position is unknown."
+      "description": "Effective capture position, before or after the instruction executes, of each enabled mode whose records describe one execution of their instruction, as the instrumentation configuration (CUTRACER_INSTRUMENT_IPOINT, CUTRACER_INSTRUMENT_IPOINT_UNIFORM) resolves it: reg_trace and mem_addr_trace default to BEFORE, mem_value_trace to AFTER, tma_trace is always BEFORE and load_value_trace always AFTER. A mode is present only when enabled. Optional for legacy traces, which record reg_trace at most; an absent mode's position is unknown."
     },
     "instr_categories": {
       "type": ["array", "null"],
@@ -476,6 +482,14 @@
   },
   "additionalProperties": false,
   "definitions": {
+    "load_value_opcodes": {
+      "type": "array",
+      "items": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "description": "Opcode ids of the launch root's instructions load_value_trace records (strong loads and value-returning atomics); present only when load_value_trace is enabled."
+    },
     "launch_attributes": {
       "type": "object",
       "properties": {

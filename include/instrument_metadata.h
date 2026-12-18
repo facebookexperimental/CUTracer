@@ -12,17 +12,22 @@
 #include "instrument_types.h"
 
 // Where a mode's hook runs unless CUTRACER_INSTRUMENT_IPOINT or
-// CUTRACER_INSTRUMENT_IPOINT_UNIFORM moves it: mem_value_trace after its
-// instruction, so that loaded values are visible, every other mode before it.
+// CUTRACER_INSTRUMENT_IPOINT_UNIFORM moves it: mem_value_trace and
+// load_value_trace after their instruction, so that loaded values are
+// visible, every other mode before it.
 inline IPointType default_instrument_ipoint(InstrumentType type) {
-  return type == InstrumentType::MEM_VALUE_TRACE ? IPointType::AFTER : IPointType::BEFORE;
+  return type == InstrumentType::MEM_VALUE_TRACE || type == InstrumentType::LOAD_VALUE_TRACE ? IPointType::AFTER
+                                                                                             : IPointType::BEFORE;
 }
 
 // The resolved position of a mode's hook. tma_trace always runs before its
-// instruction.
+// instruction and load_value_trace always after it.
 inline IPointType effective_instrument_ipoint(InstrumentType type) {
   if (type == InstrumentType::TMA_TRACE) {
     return IPointType::BEFORE;
+  }
+  if (type == InstrumentType::LOAD_VALUE_TRACE) {
+    return IPointType::AFTER;
   }
   return resolve_instrument_ipoint(type, default_instrument_ipoint(type));
 }
@@ -41,6 +46,7 @@ inline nlohmann::json instrument_ipoints_to_json() {
       {InstrumentType::MEM_ADDR_TRACE, "mem_addr_trace"},
       {InstrumentType::MEM_VALUE_TRACE, "mem_value_trace"},
       {InstrumentType::TMA_TRACE, "tma_trace"},
+      {InstrumentType::LOAD_VALUE_TRACE, "load_value_trace"},
   };
   nlohmann::json ipoints = nlohmann::json::object();
   for (const auto& [type, name] : kModes) {

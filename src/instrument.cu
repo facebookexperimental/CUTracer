@@ -15,6 +15,7 @@
 #include "env_config.h"
 #include "instrument.h"
 #include "instrument_metadata.h"
+#include "load_value_select.h"
 #include "log.h"
 #include "nvbit.h"
 
@@ -375,6 +376,43 @@ void instrument_memory_value_trace(Instr* instr, int opcode_id, CTXstate* ctx_st
   // Add register values as variadic arguments
   for (int reg_num : value_reg_nums) {
     nvbit_add_call_arg_reg_val(instr, reg_num, true);
+  }
+}
+
+int load_value_destination(Instr* instr) {
+  int dest_reg = -1;
+  // The destination is the first register operand before the memory
+  // reference (an atomic's predicate output comes first).
+  for (int i = 0; i < instr->getNumOperands(); i++) {
+    const InstrType::operand_t* op = instr->getOperand(i);
+    if (op->type == InstrType::OperandType::MREF) {
+      break;
+    }
+    if (op->type == InstrType::OperandType::REG) {
+      dest_reg = op->u.reg.num;
+      break;
+    }
+  }
+  const char* sass = instr->getSass();
+  if (sass == nullptr || !cutracer::is_load_value_instruction(sass, dest_reg, instr->getSize())) {
+    return -1;
+  }
+  return dest_reg;
+}
+
+void instrument_load_value_trace(Instr* instr, int opcode_id, CTXstate* ctx_state, int dest_reg, int words) {
+  nvbit_insert_call(instr, "instrument_load_value",
+                    to_ipoint(effective_instrument_ipoint(InstrumentType::LOAD_VALUE_TRACE)));
+  nvbit_add_call_arg_guard_pred_val(instr);
+  nvbit_add_call_arg_const_val32(instr, opcode_id);
+  nvbit_add_call_arg_const_val32(instr, words);
+  nvbit_add_call_arg_const_val64(instr, (uint64_t)ctx_state->channel_dev);
+  nvbit_add_call_arg_launch_val64(instr, 0);
+  nvbit_add_call_arg_const_val64(instr, instr->getOffset());
+  nvbit_add_call_arg_const_val64(instr, trace_launch_id());
+  nvbit_add_call_arg_const_val32(instr, trace_warp_mask());
+  for (int word = 0; word < words; word++) {
+    nvbit_add_call_arg_reg_val(instr, dest_reg + word, true);
   }
 }
 

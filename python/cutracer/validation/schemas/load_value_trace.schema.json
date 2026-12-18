@@ -1,0 +1,102 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://github.com/facebookexperimental/CUTracer/schemas/load_value_trace.schema.json",
+  "title": "CUTracer Load Value Trace Record",
+  "description": "Schema for MSG_TYPE_LOAD_VALUE (type='load_value_trace') - the value one strong load or value-returning atomic returned, read from its destination registers after the instruction (ipoint='A'). Memory is never read again. The instruction's addresses and operands are in the mem_addr_trace and reg_trace records written before it.",
+  "type": "object",
+  "required": [
+    "type",
+    "ctx",
+    "trace_index",
+    "timestamp",
+    "grid_launch_id",
+    "cta",
+    "warp",
+    "opcode_id",
+    "pc",
+    "ipoint",
+    "values"
+  ],
+  "properties": {
+    "type": {
+      "type": "string",
+      "enum": ["load_value_trace"],
+      "description": "Message type identifier"
+    },
+    "ctx": {
+      "type": "string",
+      "pattern": "^0x[0-9a-fA-F]+$",
+      "description": "CUDA context pointer in hex format"
+    },
+    "sass": {
+      "type": "string",
+      "minLength": 1,
+      "description": "SASS instruction string (injected by the Python TraceReader on read; not present in raw NDJSON)"
+    },
+    "trace_index": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Sequential index of this trace record"
+    },
+    "timestamp": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Timestamp when trace was captured"
+    },
+    "grid_launch_id": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Kernel launch identifier"
+    },
+    "cta": {
+      "type": "array",
+      "items": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "minItems": 3,
+      "maxItems": 3,
+      "description": "CTA (Cooperative Thread Array) coordinates [x, y, z]"
+    },
+    "warp": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Warp ID within the CTA"
+    },
+    "opcode_id": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Static instruction id, as in reg_trace records"
+    },
+    "pc": {
+      "type": "string",
+      "pattern": "^0x[0-9a-fA-F]+$",
+      "description": "Instruction byte offset (hex) within the function opcode_id belongs to"
+    },
+    "ipoint": {
+      "type": "string",
+      "enum": ["A"],
+      "description": "Always 'A': the hook runs after the instruction."
+    },
+    "values": {
+      "type": "array",
+      "items": {
+        "type": "array",
+        "items": {
+          "type": "integer"
+        },
+        "minItems": 1,
+        "maxItems": 2
+      },
+      "minItems": 32,
+      "maxItems": 32,
+      "description": "Per-lane destination words [lane][word]: one word for a returned value of up to 4 bytes, two for 8 bytes (low word first). An atomic returns the value it read (its old value). Lanes outside active_mask carry no value."
+    },
+    "active_mask": {
+      "type": "string",
+      "pattern": "^0x[0-9a-fA-F]+$",
+      "description": "Warp-level active lane mask (32-bit) after predicate filtering, hex string format e.g. '0xffffffff'."
+    }
+  },
+  "additionalProperties": false
+}

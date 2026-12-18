@@ -28,6 +28,7 @@ enum message_type_t {
   MSG_TYPE_MEM_VALUE_ACCESS = 3,  // Memory access with value tracing
   MSG_TYPE_TMA_ACCESS = 4,        // TMA (Tensor Memory Accelerator) access
   MSG_TYPE_PLAN_OBSERVATION = 5,
+  MSG_TYPE_LOAD_VALUE = 6,  // Value a strong load or value-returning atomic returned
   MSG_TYPE_COUNT
 };
 
@@ -113,6 +114,29 @@ struct mem_value_access_t {
   uint64_t addrs[32];      // Memory addresses for each lane
   uint32_t values[32][4];  // Values: [lane][reg_idx], max 128-bit (4x32-bit) per lane
   uint32_t active_mask;    // Warp-level active lane mask after predicate filtering; 0 is invalid at runtime.
+};
+
+/**
+ * @brief The value one strong load or value-returning atomic returned.
+ *
+ * Used when CUTRACER_INSTRUMENT includes load_value_trace: recorded after the
+ * instruction, from its destination registers only (memory is never read
+ * again, so the record holds what the instruction itself returned). The
+ * address, operands and the instruction's other effects are in the records
+ * of the modes that run before it (mem_addr_trace, reg_trace).
+ */
+struct load_value_t {
+  message_header_t header;  // type=MSG_TYPE_LOAD_VALUE
+  uint64_t kernel_launch_id;
+  int cta_id_x;
+  int cta_id_y;
+  int cta_id_z;
+  uint64_t pc;  // Instruction byte offset within the kernel (from Instr::getOffset())
+  int warp_id;
+  int opcode_id;
+  uint32_t active_mask;    // Warp-level active lane mask after predicate filtering; 0 is invalid at runtime.
+  uint32_t num_words;      // 32-bit destination words per lane (1 or 2)
+  uint32_t values[32][2];  // Destination register values: [lane][word]
 };
 
 /**
@@ -203,6 +227,7 @@ static_assert(sizeof(mem_addr_access_t) % 8 == 0, "channel records must be a mul
 static_assert(sizeof(mem_value_access_t) % 8 == 0, "channel records must be a multiple of 8 bytes");
 static_assert(sizeof(opcode_only_t) % 8 == 0, "channel records must be a multiple of 8 bytes");
 static_assert(sizeof(tma_access_t) % 8 == 0, "channel records must be a multiple of 8 bytes");
+static_assert(sizeof(load_value_t) % 8 == 0, "channel records must be a multiple of 8 bytes");
 #endif /* __cplusplus */
 
 #endif /* COMMON_H */

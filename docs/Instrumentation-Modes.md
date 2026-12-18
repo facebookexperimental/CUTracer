@@ -33,6 +33,14 @@
 - Captured at `IPOINT_AFTER` by default, so loaded values are visible; `CUTRACER_INSTRUMENT_IPOINT` can move the hook, and each record's `ipoint` says where it ran
 - ⚠️ `mem_value_trace` already includes address information; usually no need to enable both `mem_addr_trace` and `mem_value_trace`
 
+## load_value_trace (light) 🎯
+- Emits: the value each strong load (`LD`/`LDG` with `STRONG`: `ld.relaxed`, `ld.acquire`, `ld.volatile`) or value-returning atomic (`ATOM`, `ATOMG`, `ATOMS`) returned, one or two 32-bit words per lane, read from its destination registers after the instruction
+- Never reads memory again, so a record holds what the instruction itself returned; an atomic's record holds the old value it read. Weak loads, stores and reductions get no record
+- Use for: naming the write a flag or counter read observed (release/acquire hand-offs) without paying for `mem_value_trace` on every memory instruction; pair it with `mem_addr_trace` and `reg_trace`, whose records before the instruction carry its address and operands
+- Instrument via: `CUTRACER_INSTRUMENT=reg_trace,mem_addr_trace,load_value_trace`
+- Always captured at `IPOINT_AFTER` (its entry in `CUTRACER_INSTRUMENT_IPOINT` is ignored); binary channel record size: 312 bytes (`mem_value_trace`: 840)
+- The kernel metadata's `capture_config.load_value_opcodes` lists the instructions of the launch root it records
+
 ## tma_trace (medium) 📦
 - Emits: `tma_param_size`, `tma_transfer_info` (the TMA parameter handle parsed on the host by NVBit's `nvbit_parse_tma_transfer_info()`: bulk/tensor kind, source and destination memory spaces, shared-memory data and mbarrier addresses, the global address of a non-tensor bulk copy (`global_address`) or the tensor map of a tensor copy (`tensor_map_address`), tiled tensor map) and `desc_addr` (the tiled tensor's global address, a stable per-tensor key; for a non-tensor bulk copy, the copy's global address)
 - Targets: instructions NVBit classifies as TMA (`isTMAMem()` / `isTMATensor()`): `UTMALDG`, `UTMASTG`, `UTMAREDG`, `UTMAPF`, `UBLKCP`, `UBLKRED`, `UBLKPF`
@@ -52,6 +60,7 @@
 - `deadlock_detection` auto-enables `reg_trace`.
 - `random_delay` analysis auto-enables `random_delay` instrumentation.
 - ⚠️ Enabling both `mem_addr_trace` and `mem_value_trace` produces a warning; prefer `mem_value_trace` alone if you need value data.
+- `load_value_trace` adds only the values of strong loads and atomics to `mem_addr_trace`: use it with `mem_addr_trace` when those are the values you need.
 
 ## Notes 📝
 - When an analysis auto-enables a mode, you do not need to repeat it in `CUTRACER_INSTRUMENT`.

@@ -70,6 +70,76 @@ class SchemaTest(unittest.TestCase):
             self.assertIn(field, schema["properties"])
             self.assertNotIn(field, schema["required"])
 
+    def test_load_value_trace_record_passes(self):
+        """A load_value_trace record as the writer emits it passes, with one
+        or two words per lane; addresses and a BEFORE position do not."""
+        schema = SCHEMAS_BY_TYPE["load_value_trace"]
+        record = {
+            "type": "load_value_trace",
+            "ctx": "0x5204b0",
+            "trace_index": 7,
+            "timestamp": 1796996550897216298,
+            "grid_launch_id": 0,
+            "cta": [0, 0, 0],
+            "warp": 0,
+            "opcode_id": 11,
+            "pc": "0x1e0",
+            "ipoint": "A",
+            "active_mask": "0x1",
+            "values": [[1]] + [[0]] * 31,
+        }
+        jsonschema.validate(record, schema)
+        jsonschema.validate({**record, "values": [[1, 2]] * 32}, schema)
+        for bad in (
+            {**record, "ipoint": "B"},
+            {**record, "addrs": [0] * 32},
+            {**record, "values": [[1, 2, 3]] * 32},
+        ):
+            with self.assertRaises(jsonschema.ValidationError):
+                jsonschema.validate(bad, schema)
+
+    def test_load_value_metadata_is_valid_for_direct_and_plan_capture(self):
+        header = plan_capture()[0]
+        header["instrument_modes"] = ["load_value_trace"]
+        header["instrument_ipoints"] = {"load_value_trace": "AFTER"}
+        direct = {
+            "version": 1,
+            "grid_launch_id": header["grid_launch_id"],
+            "launch_kind": "direct",
+            "instr_begin": 0,
+            "instr_end": 16,
+            "reg_trace_ipoint": "before",
+            "root_function": header["mangled_name"],
+            "pc_namespace": "root_function_without_executed_calls",
+            "root_instruction_count": 16,
+            "reg_trace_instruction_count": 16,
+            "instrumentation_errors": 0,
+        }
+        for config in (direct, header["capture_config"]):
+            with self.subTest(protocol=config.get("protocol")):
+                record = {
+                    **header,
+                    "capture_config": {**config, "load_value_opcodes": [3, 11]},
+                }
+                jsonschema.validate(record, KERNEL_METADATA_SCHEMA)
+                for bad in ([-1], ["3"], 3):
+                    with self.assertRaises(jsonschema.ValidationError):
+                        jsonschema.validate(
+                            {
+                                **record,
+                                "capture_config": {**config, "load_value_opcodes": bad},
+                            },
+                            KERNEL_METADATA_SCHEMA,
+                        )
+                with self.assertRaises(jsonschema.ValidationError):
+                    jsonschema.validate(
+                        {
+                            **record,
+                            "instrument_ipoints": {"load_value_trace": "BEFORE"},
+                        },
+                        KERNEL_METADATA_SCHEMA,
+                    )
+
     def test_opcode_only_schema_structure(self):
         """Test that opcode_only schema has required structure."""
         self.assertIn("properties", OPCODE_ONLY_SCHEMA)

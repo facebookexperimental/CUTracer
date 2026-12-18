@@ -15,6 +15,8 @@ inline uint64_t* message_launch_id(message_header_t* header) {
       return &reinterpret_cast<mem_addr_access_t*>(header)->kernel_launch_id;
     case MSG_TYPE_MEM_VALUE_ACCESS:
       return &reinterpret_cast<mem_value_access_t*>(header)->kernel_launch_id;
+    case MSG_TYPE_LOAD_VALUE:
+      return &reinterpret_cast<load_value_t*>(header)->kernel_launch_id;
     case MSG_TYPE_TMA_ACCESS:
       return &reinterpret_cast<tma_access_t*>(header)->kernel_launch_id;
     case MSG_TYPE_PLAN_OBSERVATION:

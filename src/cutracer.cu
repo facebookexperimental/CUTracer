@@ -53,6 +53,7 @@
 #include "instr_mem_info.h"
 #include "kernel_checksum.h"
 #include "launch_attributes.h"
+#include "load_value_select.h"
 
 /* analysis functionality */
 #include "analysis.h"
@@ -1024,6 +1025,17 @@ bool instrument_function_if_needed(CUcontext ctx, CUfunction func) {
         }
       }
 
+      // load_value_trace: what a strong load or value-returning atomic
+      // returned, recorded after it from its destination registers.
+      if (trace_instruction_selected && is_instrument_type_enabled(InstrumentType::LOAD_VALUE_TRACE)) {
+        const int dest_reg = load_value_destination(instr);
+        if (dest_reg >= 0) {
+          instrument_load_value_trace(instr, opcode_id, ctx_state, dest_reg,
+                                      cutracer::load_value_words(instr->getSize()));
+          meta.load_value_opcodes.push_back(opcode_id);
+        }
+      }
+
       // Collect implicit registers based on instruction semantics
       // (e.g., UTMALDG uses URb+1 for barrier address, not exposed by NVBit)
       collect_implicit_regs(instr->getSass(), op_ctx, operands);
@@ -1482,6 +1494,9 @@ static nlohmann::json build_kernel_metadata_json(const KernelFuncMetadata& meta,
                             {"launch_kind", launch_kind},
                             {"protocol", "cutracer.plan-runtime/1"},
                             {"applied_plan_required", true}};
+  }
+  if (is_instrument_type_enabled(InstrumentType::LOAD_VALUE_TRACE)) {
+    md["capture_config"]["load_value_opcodes"] = meta.load_value_opcodes;
   }
   md["grid"] = {dims.gridDimX, dims.gridDimY, dims.gridDimZ};
   md["block"] = {dims.blockDimX, dims.blockDimY, dims.blockDimZ};

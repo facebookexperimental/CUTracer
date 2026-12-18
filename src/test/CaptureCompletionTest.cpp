@@ -43,11 +43,12 @@ void checkLaunchId(message_type_t type) {
 }
 
 TEST(MessageLaunchIdTest, EveryChannelPacketFollowsTheReplayWriter) {
-  static_assert(MSG_TYPE_COUNT == 6, "Exercise every channel message here");
+  static_assert(MSG_TYPE_COUNT == 7, "Exercise every channel message here");
   checkLaunchId<reg_info_t>(MSG_TYPE_REG_INFO);
   checkLaunchId<mem_addr_access_t>(MSG_TYPE_MEM_ADDR_ACCESS);
   checkLaunchId<opcode_only_t>(MSG_TYPE_OPCODE_ONLY);
   checkLaunchId<mem_value_access_t>(MSG_TYPE_MEM_VALUE_ACCESS);
+  checkLaunchId<load_value_t>(MSG_TYPE_LOAD_VALUE);
   checkLaunchId<tma_access_t>(MSG_TYPE_TMA_ACCESS);
   checkLaunchId<plan_observation_t>(MSG_TYPE_PLAN_OBSERVATION);
   message_header_t unknown{};

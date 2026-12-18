@@ -80,6 +80,20 @@ void instrument_memory_addr_trace(Instr* instr, int opcode_id, CTXstate* ctx_sta
 void instrument_memory_value_trace(Instr* instr, int opcode_id, CTXstate* ctx_state, int mref_idx, int mem_space);
 
 /**
+ * @brief The destination register of a strong load or value-returning atomic
+ * that load_value_trace records, or -1 when it records none.
+ */
+int load_value_destination(Instr* instr);
+
+/**
+ * @brief Insert load_value_trace instrumentation (always IPOINT_AFTER)
+ *
+ * Records the `words` 32-bit destination registers starting at `dest_reg`
+ * after the instruction: the value it returned. Memory is never read again.
+ */
+void instrument_load_value_trace(Instr* instr, int opcode_id, CTXstate* ctx_state, int dest_reg, int words);
+
+/**
  * @brief Insert TMA tracing instrumentation
  *
  * Pushes the TMA parameter handle and its size into the injected device

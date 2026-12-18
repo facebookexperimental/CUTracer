@@ -346,6 +346,67 @@ extern "C" __device__ __noinline__ void instrument_mem_value(int pred, int opcod
 }
 
 /**
+ * @brief Device function recording what a strong load or a value-returning
+ * atomic returned (load_value_trace).
+ *
+ * Runs after the instruction and reads only its destination registers, never
+ * memory: a second read of a flag could see a later value than the
+ * instruction did.
+ */
+extern "C" __device__ __noinline__ void instrument_load_value(int pred, int opcode_id, int num_words,
+                                                              uint64_t pchannel_dev, uint64_t kernel_launch_id,
+                                                              uint64_t pc, uint64_t trace_launch_id,
+                                                              uint32_t trace_warp_mask, ...) {
+  if (!pred) {
+    return;
+  }
+  if (!trace_record_selected(kernel_launch_id, trace_launch_id, trace_warp_mask)) {
+    return;
+  }
+
+  const int active_mask = __ballot_sync(__activemask(), 1);
+  const int laneid = get_laneid();
+  const int first_laneid = __ffs(active_mask) - 1;
+  const int words = num_words < 1 ? 1 : (num_words > 2 ? 2 : num_words);
+
+  load_value_t lv;
+  lv.header.type = MSG_TYPE_LOAD_VALUE;
+  lv.kernel_launch_id = kernel_launch_id;
+  int4 cta = get_ctaid();
+  lv.cta_id_x = cta.x;
+  lv.cta_id_y = cta.y;
+  lv.cta_id_z = cta.z;
+  lv.pc = pc;
+  lv.warp_id = get_global_warp_id();
+  lv.opcode_id = opcode_id;
+  lv.active_mask = static_cast<uint32_t>(active_mask);
+  lv.num_words = static_cast<uint32_t>(words);
+  for (int i = 0; i < 32; i++) {
+    lv.values[i][0] = 0;
+    lv.values[i][1] = 0;
+  }
+
+  va_list vl;
+  va_start(vl, trace_warp_mask);
+  for (int w = 0; w < words; w++) {
+    const uint32_t val = va_arg(vl, uint32_t);
+    for (int tid = 0; tid < 32; tid++) {
+      // All participating lanes take the same branch. A shuffle from an
+      // inactive source is undefined, so leave that slot zero-filled.
+      if ((lv.active_mask & (1u << tid)) != 0) {
+        lv.values[tid][w] = __shfl_sync(active_mask, val, tid);
+      }
+    }
+  }
+  va_end(vl);
+
+  if (first_laneid == laneid) {
+    ChannelDev* channel_dev = (ChannelDev*)pchannel_dev;
+    channel_dev->push(&lv, sizeof(load_value_t));
+  }
+}
+
+/**
  * @brief Device function to trace a TMA (Tensor Memory Accelerator) access.
  *
  * Captures the runtime-provided TMA parameter handle for UBLKCP/UBLKPF/UBLKRED/

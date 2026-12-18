@@ -959,6 +959,8 @@ _CUTRACER_OPTIONS = [
         "mem_addr_trace (32-lane addresses of memory instructions); "
         "mem_value_trace (addresses and loaded or stored values, recorded after "
         "the instruction executes); "
+        "load_value_trace (the value each strong load or value-returning atomic "
+        "returned, recorded after it from its destination registers only); "
         "tma_trace (TMA descriptors); "
         "random_delay (delays before synchronization instructions). "
         "If omitted, CUTracer acts as a kernel launch logger (no trace files).",

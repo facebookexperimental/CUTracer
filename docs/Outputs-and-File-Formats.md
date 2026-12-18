@@ -51,6 +51,7 @@ Each line in an NDJSON trace file is a self-contained JSON object. The `type` fi
 | `"reg_trace"` | `reg_trace` | `regs[reg][thread]`, `regs_indices`, `uregs`, `uregs_indices` |
 | `"mem_addr_trace"` | `mem_addr_trace` | `addrs[32]`, `ipoint` (`"B"`, or `"A"` when the hook is moved after the instruction), optional DSM attribution fields |
 | `"mem_value_trace"` | `mem_value_trace` | `addrs[32]`, `values[32][N]`, `mem_space`, `is_load`, `access_size`, `ipoint` (`"A"`, or `"B"` when the hook is moved before the instruction) |
+| `"load_value_trace"` | `load_value_trace` | `values[32][N]` (N = 1, or 2 for an 8-byte value; an atomic's old value), `ipoint` (always `"A"`) |
 | `"opcode_only"` | `opcode_only` | (common fields only) |
 | `"tma_trace"` | `tma_trace` | `tma_param_size`, `tma_transfer_info`, `desc_addr` (older traces: `desc_raw[16]`) |
 
@@ -58,7 +59,7 @@ All records share common fields: `ctx`, `grid_launch_id`, `cta`, `warp`, `opcode
 
 `opcode_id` names the record's instruction: its index in the launch root, or, for an instruction of a separate device function the root calls (for example a `__noinline__` function compiled with relocatable device code and called through `CALL.ABS`), an id from that function's own range, which starts at 2^30. Subroutines inside the root's own code keep root indices. The kernel metadata header lists every instrumented device function under `device_functions`, with its `func_addr`, `opcode_id_base`, `instruction_count` and an instruction table keyed, like `instructions`, by the ids its records carry; such a record's `pc` is an offset within that device function. NVBit does not always report a module's device functions (it can miss them after the module is unloaded and loaded again), so an executed `CALL.ABS` whose target is not the `func_addr` of a listed function, or a call through a register, ran uninstrumented. In traces written before `device_functions` existed, a callee's records carry its callee-local index, indistinguishable from a root index.
 
-`instrument_ipoints` in the header gives the resolved capture position, `BEFORE` or `AFTER` the instruction executes, of each enabled `reg_trace`, `mem_addr_trace`, `mem_value_trace` and `tma_trace` hook. `CUTRACER_INSTRUMENT_IPOINT` and `CUTRACER_INSTRUMENT_IPOINT_UNIFORM` can move all of them but `tma_trace`; the `ipoint` of an address record says the same.
+`instrument_ipoints` in the header gives the resolved capture position, `BEFORE` or `AFTER` the instruction executes, of each enabled `reg_trace`, `mem_addr_trace`, `mem_value_trace`, `tma_trace` and `load_value_trace` hook. `CUTRACER_INSTRUMENT_IPOINT` and `CUTRACER_INSTRUMENT_IPOINT_UNIFORM` can move all of them but `tma_trace` (always before) and `load_value_trace` (always after); the `ipoint` of an address or value record says the same. With `load_value_trace`, `capture_config.load_value_opcodes` lists the launch root's instructions it records; each of its records follows the `reg_trace` record of the same execution in its warp.
 
 [Instrumentation plan](Instrumentation-Plans.md#output) captures contain
 `plan_observation` records instead, between a `plan_applied` record after the

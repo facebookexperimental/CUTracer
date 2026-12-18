@@ -353,6 +353,8 @@ static size_t get_message_size(message_type_t type) {
       return sizeof(tma_access_t);
     case MSG_TYPE_PLAN_OBSERVATION:
       return sizeof(plan_observation_t);
+    case MSG_TYPE_LOAD_VALUE:
+      return sizeof(load_value_t);
     default:
       return 0;
   }
@@ -1243,6 +1245,32 @@ void* recv_thread_fun(void* args) {
           }
 
           num_processed_bytes += sizeof(mem_value_access_t);
+        } else if (header->type == MSG_TYPE_LOAD_VALUE) {
+          load_value_t* load_value = (load_value_t*)&recv_buffer[num_processed_bytes];
+
+          std::string sass_str_cpp;
+          KernelLaunchStateSnapshot launch_state;
+          if (copy_kernel_launch_state(load_value->kernel_launch_id, launch_state)) {
+            std::shared_lock<std::shared_mutex> tables(ctx_state->instr_tables_mutex);
+            sass_str_cpp = record_sass(ctx_state, launch_state.func, load_value->opcode_id);
+          }
+
+          {
+            std::shared_lock<std::shared_mutex> lock(ctx_state->writers_mutex);
+            auto it = ctx_state->trace_writers.find(load_value->kernel_launch_id);
+            auto index_it = ctx_state->trace_index_by_kernel.find(load_value->kernel_launch_id);
+            if (it != ctx_state->trace_writers.end() && it->second &&
+                index_it != ctx_state->trace_index_by_kernel.end()) {
+              uint64_t trace_idx = index_it->second++;
+              uint64_t timestamp = get_timestamp_ns();
+              auto record = TraceRecord::create_load_value_trace(ctx, sass_str_cpp, trace_idx, timestamp, load_value);
+              static const char* const kLoadValueIpoint = record_ipoint_label(InstrumentType::LOAD_VALUE_TRACE);
+              record.addr_ipoint = kLoadValueIpoint;
+              it->second->write_trace(record);
+            }
+          }
+
+          num_processed_bytes += sizeof(load_value_t);
         } else if (header->type == MSG_TYPE_TMA_ACCESS) {
           tma_access_t* tma = (tma_access_t*)&recv_buffer[num_processed_bytes];
           if (tma->tma_param_size > TMA_PARAM_HANDLE_MAX_BYTES) {

@@ -95,6 +95,15 @@ TEST_F(InstrumentMetadataTest, AddressModesReportTheirDefaultPositions) {
   EXPECT_STREQ(record_ipoint_label(InstrumentType::MEM_VALUE_TRACE), "A");
 }
 
+TEST_F(InstrumentMetadataTest, LoadValueTraceIsAlwaysAfter) {
+  instrument_type_to_index = {{InstrumentType::REG_TRACE, 0}, {InstrumentType::LOAD_VALUE_TRACE, 1}};
+  uniform_ipoint = IPointType::BEFORE;
+  ipoint_overrides = {IPointType::BEFORE, IPointType::BEFORE};
+  EXPECT_EQ(instrument_ipoints_to_json(), (nlohmann::json{{"reg_trace", "BEFORE"}, {"load_value_trace", "AFTER"}}));
+  EXPECT_EQ(effective_instrument_ipoint(InstrumentType::LOAD_VALUE_TRACE), IPointType::AFTER);
+  EXPECT_STREQ(record_ipoint_label(InstrumentType::LOAD_VALUE_TRACE), "A");
+}
+
 TEST_F(InstrumentMetadataTest, UniformAfterMovesAddressModesButNotTma) {
   enable_race_modes();
   uniform_ipoint = IPointType::AFTER;

@@ -184,6 +184,40 @@ void rj_opcode(JW& w, const TraceRecord& rec, const opcode_only_t* o) {
   w.EndObject();
 }
 
+void rj_load_value(JW& w, const TraceRecord& rec, const load_value_t* v) {
+  const uint32_t words = v->num_words > 2 ? 2 : v->num_words;
+  w.StartObject();
+  rj_key_hex(w, "active_mask", v->active_mask);
+  rj_cta(w, v->cta_id_x, v->cta_id_y, v->cta_id_z);
+  rj_key_hex(w, "ctx", reinterpret_cast<uintptr_t>(rec.context));
+  w.Key("grid_launch_id");
+  w.Uint64(v->kernel_launch_id);
+  w.Key("ipoint");
+  w.String(rec.addr_ipoint != nullptr ? rec.addr_ipoint : "A");
+  w.Key("opcode_id");
+  w.Int(v->opcode_id);
+  rj_key_hex(w, "pc", v->pc);
+  w.Key("timestamp");
+  w.Uint64(rec.timestamp);
+  w.Key("trace_index");
+  w.Uint64(rec.trace_index);
+  w.Key("type");
+  w.String("load_value_trace");
+  w.Key("values");
+  w.StartArray();
+  for (int lane = 0; lane < 32; lane++) {
+    w.StartArray();
+    for (uint32_t word = 0; word < words; word++) {
+      w.Uint(v->values[lane][word]);
+    }
+    w.EndArray();
+  }
+  w.EndArray();
+  w.Key("warp");
+  w.Int(v->warp_id);
+  w.EndObject();
+}
+
 void rj_mem_value(JW& w, const TraceRecord& rec, const mem_value_access_t* m) {
   int regs_needed = (m->access_size + 3) / 4;
   if (regs_needed > 4) {
@@ -480,6 +514,12 @@ bool rj_serialize_to_buffer(const TraceRecord& rec, rapidjson::StringBuffer& sb)
         return false;
       }
       rj_opcode(w, rec, rec.data.opcode_only);
+      break;
+    case MSG_TYPE_LOAD_VALUE:
+      if (rec.data.load_value == nullptr) {
+        return false;
+      }
+      rj_load_value(w, rec, rec.data.load_value);
       break;
     case MSG_TYPE_TMA_ACCESS:
       if (rec.data.tma_access == nullptr) {

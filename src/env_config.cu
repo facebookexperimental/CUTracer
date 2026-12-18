@@ -185,6 +185,9 @@ static size_t compute_max_record_size() {
   if (is_instrument_type_enabled(InstrumentType::TMA_TRACE)) {
     max_size = std::max(max_size, sizeof(tma_access_t));
   }
+  if (is_instrument_type_enabled(InstrumentType::LOAD_VALUE_TRACE)) {
+    max_size = std::max(max_size, sizeof(load_value_t));
+  }
 
   if (max_size == 0) {
     max_size = sizeof(reg_info_t);
@@ -434,6 +437,10 @@ void init_instrumentation(const std::string& instrument_str) {
   if (instrument_str.find("tma_trace") != std::string::npos) {
     add_enabled_instrument_type(InstrumentType::TMA_TRACE);
     loprintf("  - Enabled: tma_trace (TMA descriptor tracing)\n");
+  }
+  if (instrument_str.find("load_value_trace") != std::string::npos) {
+    add_enabled_instrument_type(InstrumentType::LOAD_VALUE_TRACE);
+    loprintf("  - Enabled: load_value_trace (values returned by strong loads and atomics)\n");
   }
 
   // Warn if both mem_addr_trace and mem_value_trace are enabled
@@ -848,6 +855,8 @@ const char* instrument_type_to_name(InstrumentType type) {
       return "random_delay";
     case InstrumentType::TMA_TRACE:
       return "tma_trace";
+    case InstrumentType::LOAD_VALUE_TRACE:
+      return "load_value_trace";
     default:
       return "unknown";
   }

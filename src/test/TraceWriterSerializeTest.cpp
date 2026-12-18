@@ -324,6 +324,50 @@ TEST(SerializeRecordRapidjson, MemValueTrace_LoadTwoRegsPerLane) {
   EXPECT_EQ(parseRj(rec), expected);
 }
 
+TEST(SerializeRecordRapidjson, LoadValueTrace_TwoWordsOnlyWhatTheInstructionReturned) {
+  load_value_t lv{};
+  lv.header.type = MSG_TYPE_LOAD_VALUE;
+  lv.cta_id_x = 3;
+  lv.cta_id_y = 0;
+  lv.cta_id_z = 2;
+  lv.warp_id = 5;
+  lv.opcode_id = 17;
+  lv.kernel_launch_id = 11;
+  lv.pc = 0x1e0;
+  lv.active_mask = 0x1;
+  lv.num_words = 2;
+  for (int lane = 0; lane < 32; lane++) {
+    lv.values[lane][0] = 100u + lane;
+    lv.values[lane][1] = 200u + lane;
+  }
+  const TraceRecord rec = TraceRecord::create_load_value_trace(testCtx(), "SASS", 21, 22, &lv);
+
+  nlohmann::json values = nlohmann::json::array();
+  for (int lane = 0; lane < 32; lane++) {
+    values.push_back(nlohmann::json{100u + lane, 200u + lane});
+  }
+  const nlohmann::json expected = {
+      {"type", "load_value_trace"}, {"ipoint", "A"},   {"active_mask", "0x1"}, {"cta", {3, 0, 2}}, {"ctx", kCtxHex},
+      {"grid_launch_id", 11},       {"opcode_id", 17}, {"pc", "0x1e0"},        {"timestamp", 22},  {"trace_index", 21},
+      {"values", values},           {"warp", 5},
+  };
+  EXPECT_EQ(parseRj(rec), expected);
+}
+
+TEST(SerializeRecordRapidjson, LoadValueTrace_OneWordAndAnOutOfRangeCount) {
+  load_value_t lv{};
+  lv.header.type = MSG_TYPE_LOAD_VALUE;
+  lv.num_words = 1;
+  lv.values[4][0] = 0xdeadbeef;
+  lv.values[4][1] = 7;
+  const nlohmann::json one = parseRj(TraceRecord::create_load_value_trace(testCtx(), "SASS", 0, 0, &lv));
+  EXPECT_EQ(one["values"][4], (nlohmann::json{0xdeadbeefu}));
+  // A corrupt word count never reads past the two words the record holds.
+  lv.num_words = 9;
+  const nlohmann::json capped = parseRj(TraceRecord::create_load_value_trace(testCtx(), "SASS", 0, 0, &lv));
+  EXPECT_EQ(capped["values"][4], (nlohmann::json{0xdeadbeefu, 7u}));
+}
+
 TEST(SerializeRecordRapidjson, MemValueTrace_StoreOneRegPerLane) {
   mem_value_access_t mv{};
   mv.header.type = MSG_TYPE_MEM_VALUE_ACCESS;

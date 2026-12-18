@@ -92,6 +92,7 @@ struct TraceRecord {
     const mem_value_access_t* mem_value_access;
     const opcode_only_t* opcode_only;
     const tma_access_t* tma_access;
+    const load_value_t* load_value;
   } data;
 
   /**
@@ -112,10 +113,10 @@ struct TraceRecord {
   const TMATransferInfo_t* tma_info = nullptr;
   const char* reg_ipoint = nullptr;
   /**
-   * @brief "ipoint" label of a mem_addr_trace or mem_value_trace record: "B"
-   * when its hook runs before the instruction, "A" after it. nullptr writes
-   * the mode's default position ("B" for mem_addr_trace, "A" for
-   * mem_value_trace).
+   * @brief "ipoint" label of a mem_addr_trace, mem_value_trace or
+   * load_value_trace record: "B" when its hook runs before the instruction,
+   * "A" after it. nullptr writes the mode's default position ("B" for
+   * mem_addr_trace, "A" for the other two).
    */
   const char* addr_ipoint = nullptr;
 
@@ -164,6 +165,21 @@ struct TraceRecord {
     record.timestamp = ts;
     record.type = MSG_TYPE_MEM_VALUE_ACCESS;
     record.data.mem_value_access = mem_value;
+    return record;
+  }
+
+  /**
+   * @brief Create a TraceRecord for load_value_t.
+   */
+  static TraceRecord create_load_value_trace(CUcontext ctx, const std::string& sass, uint64_t trace_idx, uint64_t ts,
+                                             const load_value_t* load_value) {
+    TraceRecord record;
+    record.context = ctx;
+    record.sass_instruction = sass;
+    record.trace_index = trace_idx;
+    record.timestamp = ts;
+    record.type = MSG_TYPE_LOAD_VALUE;
+    record.data.load_value = load_value;
     return record;
   }
 
