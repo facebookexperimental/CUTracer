@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <clocale>
 #include <future>
 #include <memory>
@@ -584,6 +585,261 @@ TEST_F(RuntimeIdentityTest, GroupTagsAndDeviceAreBoundIntoTheLaunchKey) {
   const auto key = a["launch"];
   a.erase("launch");
   EXPECT_EQ(key, cutracer::runtime_digest(a));
+}
+
+std::vector<Json> of_type(const std::vector<Json>& events, const std::string& type) {
+  std::vector<Json> out;
+  for (const auto& event : events) {
+    if (event.at("type") == type) {
+      out.push_back(event.at("data"));
+    }
+  }
+  return out;
+}
+
+TEST_F(RuntimeIdentityTest, TwoMappingsOfOneAllocationAreDistinctLifetimes) {
+  ledger.context_begin(1);
+  const auto allocation = ledger.memory_object("memory_create", 1, 7, {{"size", 4096}});
+  const auto a = ledger.memory_mapping("memory_map", 1, 0x10000, 4096, 7, {{"offset", 0}});
+  const auto b = ledger.memory_mapping("memory_map", 1, 0x20000, 4096, 7, {{"offset", 0}});
+  EXPECT_NE(a, b);
+  const auto maps = of_type(events, "memory_map");
+  ASSERT_EQ(maps.size(), 2u);
+  for (const auto& map : maps) {
+    EXPECT_EQ(map["object"], allocation);
+    EXPECT_EQ(map["object_kind"], "allocation");
+  }
+  const auto access = ledger.memory_range_event("memory_access", 1, 0x10000, 0x20000, {{"grants", Json::array()}});
+  EXPECT_EQ(access["mappings"], Json::array({a, b}));
+  // The call names what it may end; only a successful return ends it.
+  const auto call = ledger.memory_teardown("memory_unmap", 0x10000, 4096, "");
+  EXPECT_EQ(call["phase"], "call");
+  EXPECT_EQ(call["mappings"], Json::array({a}));
+  ledger.memory_teardown("memory_unmap", 0x10000, 4096, "CUDA_ERROR_INVALID_VALUE");
+  EXPECT_EQ(ledger.memory_teardown("memory_unmap", 0x10000, 4096, "")["mappings"], Json::array({a}));
+  EXPECT_EQ(ledger.memory_teardown("memory_unmap", 0x10000, 4096, "CUDA_SUCCESS")["mappings"], Json::array({a}));
+  EXPECT_EQ(ledger.memory_range_event("memory_access", 1, 0x10000, 4096, Json::object())["mappings"], Json::array());
+  // A released handle value the driver returns again is a new allocation.
+  ledger.memory_teardown("memory_release", 7, 0, "");
+  EXPECT_EQ(ledger.memory_teardown("memory_release", 7, 0, "CUDA_SUCCESS")["object"], allocation);
+  EXPECT_TRUE(ledger.memory_handle_event("memory_export", 7, Json::object())["object"].is_null());
+  EXPECT_NE(ledger.memory_object("memory_create", 1, 7, {{"size", 4096}}), allocation);
+  // A range mapped again without an observed unmap replaces the old mapping.
+  ledger.memory_mapping("memory_map", 1, 0x20000, 4096, 7, {{"offset", 0}});
+  EXPECT_EQ(of_type(events, "memory_map").back()["replaced_mappings"], Json::array({b}));
+}
+
+TEST_F(RuntimeIdentityTest, ReplacementOnlyRetiresOverlapsInAddressOrder) {
+  auto map = [&](uint64_t va, uint64_t size) {
+    return ledger.memory_mapping("memory_map", 1, va, size, 7, Json::object());
+  };
+  const auto left = map(100, 10);
+  const auto b = map(120, 10);
+  const auto a = map(110, 10);
+  const auto right = map(130, 10);
+  EXPECT_FALSE(events.back()["data"].contains("replaced_mappings"));
+  const auto middle = map(115, 15);
+  EXPECT_EQ(events.back()["data"]["replaced_mappings"], Json::array({a, b}));
+  EXPECT_EQ(ledger.memory_range_event("memory_access", 1, 100, 40, Json::object())["mappings"],
+            Json::array({left, middle, right}));
+  EXPECT_EQ(ledger.memory_range_event("ipc_export", 1, 116, 0, Json::object())["mappings"], Json::array({middle}));
+  EXPECT_TRUE(ledger.memory_teardown("memory_free", 116, 0, "")["mappings"].empty());
+  ledger.memory_teardown("memory_free", 116, 0, "CUDA_SUCCESS");
+  EXPECT_EQ(ledger.memory_range_event("memory_access", 1, 115, 15, Json::object())["mappings"], Json::array({middle}));
+}
+
+TEST_F(RuntimeIdentityTest, DelayedUnmapRetiresOnlyUnchangedGenerations) {
+  auto map = [&](uint64_t va) { return ledger.memory_mapping("memory_map", 1, va, 10, 7, Json::object()); };
+  const auto a = map(100);
+  const auto b = map(120);
+  const auto neighbor = map(130);
+  const auto call = ledger.memory_teardown("memory_unmap", 105, 25, "");
+  EXPECT_EQ(call["mappings"], Json::array({a, b}));
+  const auto replacement = std::async(std::launch::async, [&] { return map(100); }).get();
+  const auto inserted = map(110);
+  const auto done = ledger.memory_teardown("memory_unmap", 105, 25, "CUDA_SUCCESS");
+  EXPECT_EQ(done["mappings"], call["mappings"]);
+  EXPECT_EQ(ledger.memory_range_event("memory_access", 1, 100, 40, Json::object())["mappings"],
+            Json::array({replacement, inserted, neighbor}));
+}
+
+TEST_F(RuntimeIdentityTest, ConcurrentReuseDoesNotRetargetFreeOrRelease) {
+  const auto allocation = ledger.memory_object("memory_create", 1, 7, Json::object());
+  const auto original = ledger.memory_mapping("memory_alloc", 1, 100, 10, 0, Json::object());
+  ledger.memory_teardown("memory_release", 7, 0, "");
+  ledger.memory_teardown("memory_free", 100, 0, "");
+  std::promise<void> ready, resume;
+  auto worker = std::async(std::launch::async, [&] {
+    const auto multicast = ledger.memory_object("multicast_create", 1, 7, Json::object());
+    const auto fresh = ledger.memory_mapping("memory_alloc", 1, 100, 10, 0, Json::object());
+    ledger.memory_teardown("memory_release", 7, 0, "");
+    ledger.memory_teardown("memory_free", 100, 0, "");
+    ready.set_value();
+    EXPECT_EQ(resume.get_future().wait_for(std::chrono::seconds(10)), std::future_status::ready);
+    ledger.memory_teardown("memory_free", 100, 0, "CUDA_ERROR_INVALID_VALUE");
+    ledger.memory_teardown("memory_release", 7, 0, "unknown");
+    return std::make_pair(multicast, fresh);
+  });
+  ASSERT_EQ(ready.get_future().wait_for(std::chrono::seconds(10)), std::future_status::ready);
+  const auto freed = ledger.memory_teardown("memory_free", 100, 0, "CUDA_SUCCESS");
+  const auto released = ledger.memory_teardown("memory_release", 7, 0, "CUDA_SUCCESS");
+  resume.set_value();
+  const auto [multicast, fresh] = worker.get();
+  EXPECT_EQ(freed["mappings"], Json::array({original}));
+  EXPECT_EQ(released["object"], allocation);
+  EXPECT_EQ(released["object_kind"], "allocation");
+  EXPECT_EQ(of_type(events, "memory_release"), std::vector<Json>({released}));
+  EXPECT_EQ(of_type(events, "memory_alloc").back()["replaced_mappings"], Json::array({original}));
+  EXPECT_EQ(ledger.memory_handle_event("memory_export", 7, Json::object())["object"], multicast);
+  EXPECT_EQ(ledger.memory_range_event("ipc_export", 1, 100, 0, Json::object())["mappings"], Json::array({fresh}));
+}
+
+TEST_F(RuntimeIdentityTest, UnknownAndUnmatchedTeardownsCannotEndLaterLifetimes) {
+  ledger.memory_teardown("memory_release", 7, 0, "");
+  ledger.memory_teardown("ipc_close", 100, 0, "");
+  const auto allocation = ledger.memory_object("memory_create", 1, 7, Json::object());
+  const auto imported = ledger.memory_mapping("ipc_open", 1, 100, 10, 0, Json::object());
+  EXPECT_TRUE(ledger.memory_teardown("ipc_close", 100, 0, "CUDA_SUCCESS")["mappings"].empty());
+  EXPECT_TRUE(ledger.memory_teardown("memory_release", 7, 0, "CUDA_SUCCESS")["object"].is_null());
+  EXPECT_THROW(ledger.memory_teardown("memory_release", 7, 0, "CUDA_SUCCESS"), std::logic_error);
+  EXPECT_THROW(ledger.memory_handle_event("memory_release", 7, Json::object()), std::invalid_argument);
+  ledger.memory_teardown("ipc_close", 100, 0, "");
+  EXPECT_THROW(ledger.memory_teardown("memory_free", 100, 0, "CUDA_SUCCESS"), std::logic_error);
+  EXPECT_THROW(ledger.memory_teardown("ipc_close", 100, 0, "CUDA_SUCCESS"), std::logic_error);
+  EXPECT_EQ(ledger.memory_handle_event("memory_export", 7, Json::object())["object"], allocation);
+  EXPECT_EQ(ledger.memory_range_event("memory_access", 1, 100, 10, Json::object())["mappings"],
+            Json::array({imported}));
+}
+
+TEST_F(RuntimeIdentityTest, StreamOrderedFreeEndsLegacyViewOnlyOnSuccessfulEnqueue) {
+  const auto old = ledger.memory_mapping("memory_alloc", 1, 100, 10, 0, Json::object());
+  auto live = [&] { return ledger.memory_range_event("ipc_export", 1, 100, 0, Json::object())["mappings"]; };
+  ledger.memory_teardown("memory_free_async", 100, 0, "");
+  ledger.memory_teardown("memory_free_async", 100, 0, "CUDA_ERROR_INVALID_VALUE");
+  EXPECT_EQ(live(), Json::array({old}));
+  ledger.memory_teardown("memory_free_async", 100, 0, "");
+  EXPECT_EQ(live(), Json::array({old}));
+  ledger.memory_teardown("memory_free_async", 100, 0, "CUDA_SUCCESS");
+  EXPECT_TRUE(live().empty());
+  const auto frees = of_type(events, "memory_free");
+  ASSERT_EQ(frees.size(), 4u);
+  EXPECT_EQ(frees[2]["phase"], "call");
+  EXPECT_EQ(frees[3]["phase"], "return");
+  for (const auto& record : frees) {
+    EXPECT_EQ(record["stream_ordered"], true);
+    EXPECT_EQ(record["mappings"], Json::array({old}));
+  }
+}
+
+TEST_F(RuntimeIdentityTest, StreamOrderedFreeCannotEndAReusedAddress) {
+  const auto old = ledger.memory_mapping("memory_alloc", 1, 100, 10, 0, Json::object());
+  ledger.memory_teardown("memory_free_async", 100, 0, "");
+  const auto fresh = ledger.memory_mapping("memory_alloc", 1, 100, 10, 0, Json::object());
+  EXPECT_EQ(events.back()["data"]["replaced_mappings"], Json::array({old}));
+  EXPECT_EQ(ledger.memory_teardown("memory_free_async", 100, 0, "CUDA_SUCCESS")["mappings"], Json::array({old}));
+  EXPECT_EQ(ledger.memory_range_event("ipc_export", 1, 100, 0, Json::object())["mappings"], Json::array({fresh}));
+  ledger.finish();
+  EXPECT_EQ(events.back()["data"]["has_gaps"], false);
+}
+
+TEST_F(RuntimeIdentityTest, OutstandingReleaseMakesTerminationIncomplete) {
+  ledger.memory_teardown("memory_release", 7, 0, "");
+  ledger.finish();
+  EXPECT_TRUE(of_type(events, "memory_release").empty());
+  EXPECT_EQ(events.back()["data"]["has_gaps"], true);
+}
+
+TEST(RuntimeStreamTest, DomainQuerySubstitutesOnlyPerThreadZero) {
+  constexpr int legacy = 1, per_thread = 2, explicit_stream = 3;
+  EXPECT_EQ(cutracer::runtime_domain_stream(0, true, per_thread), per_thread);
+  EXPECT_EQ(cutracer::runtime_domain_stream(0, false, per_thread), 0);
+  EXPECT_EQ(cutracer::runtime_domain_stream(legacy, true, per_thread), legacy);
+  EXPECT_EQ(cutracer::runtime_domain_stream(per_thread, false, per_thread), per_thread);
+  EXPECT_EQ(cutracer::runtime_domain_stream(explicit_stream, true, per_thread), explicit_stream);
+}
+
+TEST_F(RuntimeIdentityTest, MulticastBindsNameTheirAllocationsAndMappings) {
+  ledger.context_begin(1);
+  const auto multicast = ledger.memory_object("multicast_create", 1, 9, {{"size", 4096}, {"num_devices", 2}});
+  const auto allocation = ledger.memory_object("memory_create", 1, 7, {{"size", 4096}});
+  const auto unicast = ledger.memory_mapping("memory_map", 1, 0x30000, 4096, 7, {{"offset", 0}});
+  ledger.memory_handle_event("multicast_add_device", 9, {{"device", {{"ordinal", 0}, {"uuid", "aa"}}}});
+  const auto by_handle = ledger.memory_handle_event("multicast_bind", 9, {{"mc_offset", 0}, {"size", 4096}}, 7);
+  EXPECT_EQ(by_handle["object"], multicast);
+  EXPECT_EQ(by_handle["object_kind"], "multicast");
+  EXPECT_EQ(by_handle["allocation"], allocation);
+  const auto by_address = ledger.memory_handle_event("multicast_bind", 9, {{"va", 0x30000}, {"size", 4096}});
+  EXPECT_EQ(by_address["mappings"], Json::array({unicast}));
+  ledger.memory_mapping("memory_map", 1, 0x40000, 4096, 9, {{"offset", 0}});
+  EXPECT_EQ(of_type(events, "memory_map").back()["object_kind"], "multicast");
+  EXPECT_EQ(ledger.memory_handle_event("multicast_unbind", 9, {{"phase", "call"}})["object"], multicast);
+}
+
+TEST_F(RuntimeIdentityTest, LegacyAllocationsAndIpcImportsEndWithTheirContext) {
+  ledger.context_begin(1);
+  const auto owner = ledger.memory_mapping("memory_alloc", 1, 0x50000, 4096, 0, Json::object());
+  EXPECT_FALSE(of_type(events, "memory_alloc").back()["allocation"].is_null());
+  const auto exported = ledger.memory_range_event("ipc_export", 1, 0x50000, 4096, {{"handle_sha256", "h"}});
+  EXPECT_EQ(exported["mappings"], Json::array({owner}));
+  const auto imported = ledger.memory_mapping("ipc_open", 1, 0x60000, 4096, 0, {{"handle_sha256", "h"}});
+  ledger.memory_mapping("memory_map", 1, 0x70000, 4096, 0, Json::object());
+  EXPECT_EQ(ledger.memory_teardown("ipc_close", 0x60000, 0, "")["mappings"], Json::array({imported}));
+  ledger.context_end(1);
+  ledger.context_begin(2);
+  EXPECT_EQ(ledger.memory_teardown("memory_free", 0x50000, 0, "")["mappings"], Json::array());
+  EXPECT_EQ(ledger.memory_teardown("memory_unmap", 0x70000, 4096, "")["mappings"].size(), 1u);
+}
+
+TEST_F(RuntimeIdentityTest, PerThreadWaitAndLaunchShareOnlyTheCallingThreadsIdentity) {
+  ledger.context_begin(1);
+  ledger.function(1, 2, 3, function_attributes());
+  const Json stream = {{"stream_kind", "per_thread"}, {"stream_handle", 0}};
+  const auto launch = ledger.launch(1, 3, 1, stream);
+  auto wait = [&] {
+    auto data = stream;
+    data["phase"] = "call";
+    const auto call = ledger.synchronize("stream_synchronize", 1, data);
+    data["phase"] = "return";
+    data["result"] = "CUDA_SUCCESS";
+    const auto done = ledger.synchronize("stream_synchronize", 1, data);
+    EXPECT_EQ(call.at("host_thread"), done.at("host_thread"));
+    EXPECT_EQ(call.at("context"), launch.at("context"));
+    return call.at("host_thread");
+  };
+  EXPECT_EQ(wait(), launch.at("host_thread"));
+  const auto other = std::async(std::launch::async, wait).get();
+  EXPECT_NE(other, launch.at("host_thread"));
+  EXPECT_NE(other, std::async(std::launch::async, wait).get());
+}
+
+TEST_F(RuntimeIdentityTest, HostWaitsAreRecordedAtCallAndReturn) {
+  ledger.context_begin(1);
+  const auto call = ledger.synchronize("stream_synchronize", 1, {{"phase", "call"}, {"stream_handle", 5}});
+  const auto done = ledger.synchronize("context_synchronize", 1, {{"phase", "return"}, {"result", "CUDA_SUCCESS"}});
+  EXPECT_EQ(call["context"], done["context"]);
+  EXPECT_FALSE(call["context"].is_null());
+  EXPECT_TRUE(ledger.synchronize("stream_synchronize", 9, {{"phase", "call"}})["context"].is_null());
+  EXPECT_THROW(ledger.synchronize("event_synchronize", 1, Json::object()), std::invalid_argument);
+}
+
+TEST(RuntimeIdentityLimitsTest, LiveMemoryObjectsAreBudgeted) {
+  cutracer::RuntimeIdentityLimits limits;
+  limits.memory_objects = 2;
+  std::vector<Json> events;
+  RuntimeIdentityLedger ledger(Json{{"pid", 123}}, [&](const Json& record) { events.push_back(record); }, limits);
+  ledger.memory_object("memory_create", 0, 7, Json::object());
+  ledger.memory_mapping("memory_map", 0, 0x10000, 4096, 7, Json::object());
+  EXPECT_THROW(ledger.memory_mapping("memory_map", 0, 0x20000, 4096, 7, Json::object()), std::logic_error);
+  EXPECT_THROW(ledger.memory_object("memory_create", 0, 8, Json::object()), std::logic_error);
+  EXPECT_THROW(ledger.memory_object("memory_teleport", 0, 8, Json::object()), std::invalid_argument);
+  ledger.memory_teardown("memory_unmap", 0x10000, 4096, "");
+  ledger.memory_teardown("memory_unmap", 0x10000, 4096, "CUDA_SUCCESS");
+  ledger.memory_mapping("memory_map", 0, 0x20000, 4096, 7, Json::object());
+  // Records without a known context carry a null one; the sequence stays dense.
+  EXPECT_TRUE(of_type(events, "memory_create").front()["context"].is_null());
+  for (size_t i = 0; i < events.size(); ++i) {
+    EXPECT_EQ(events[i]["sequence"], i);
+  }
 }
 
 }  // namespace

@@ -141,9 +141,46 @@ static std::string runtime_trace_basename(const std::string& legacy, const nlohm
   return prefix + "capture_" + identity.at("launch").get<std::string>();
 }
 
+// The memory synchronization domain and map a stream gives its launches (the
+// launch's own attributes, recorded with its trace, take precedence).
+static nlohmann::json runtime_stream_mem_sync_domain(uint64_t stream, bool per_thread_api) {
+  CUlaunchAttributeValue domain{}, map{};
+  const auto handle =
+      cutracer::runtime_domain_stream(reinterpret_cast<CUstream>(stream), per_thread_api, CU_STREAM_PER_THREAD);
+  if (cuStreamGetAttribute(handle, CU_LAUNCH_ATTRIBUTE_MEM_SYNC_DOMAIN, &domain) != CUDA_SUCCESS ||
+      cuStreamGetAttribute(handle, CU_LAUNCH_ATTRIBUTE_MEM_SYNC_DOMAIN_MAP, &map) != CUDA_SUCCESS) {
+    return nullptr;
+  }
+  return {{"domain", cutracer::mem_sync_domain_name(domain.memSyncDomain)},
+          {"map", {{"default", map.memSyncDomainMap.default_}, {"remote", map.memSyncDomainMap.remote}}}};
+}
+
+// NVBit reports both graph default streams as zero. Preserve that ambiguity
+// rather than assigning those nodes to the legacy stream.
+static void runtime_stream_identity(nlohmann::json& data, CUstream stream, std::optional<bool> per_thread_api) {
+  data["stream_handle"] = reinterpret_cast<uint64_t>(stream);
+  if (!stream && !per_thread_api.has_value()) return;
+  if (stream == CU_STREAM_PER_THREAD || (!stream && per_thread_api.value_or(false))) {
+    data["stream_kind"] = "per_thread";
+  } else if (!stream || stream == CU_STREAM_LEGACY) {
+    data["stream_kind"] = "legacy";
+  } else {
+    data["stream_kind"] = "explicit";
+    // A destroyed stream's handle may be reused. Do not query a capturing stream.
+    CUstreamCaptureStatus status = CU_STREAM_CAPTURE_STATUS_NONE;
+    unsigned long long id = 0;
+    data["stream_id"] = nullptr;
+    if (cuStreamIsCapturing(stream, &status) == CUDA_SUCCESS && status == CU_STREAM_CAPTURE_STATUS_NONE &&
+        cuStreamGetId(stream, &id) == CUDA_SUCCESS) {
+      data["stream_id"] = id;
+    }
+  }
+}
+
 static nlohmann::json identify_runtime_launch(CUcontext ctx, CUfunction func, uint64_t id, const KernelDimensions& dims,
                                               const ClusterLaunchInfo& cluster, uint64_t stream, const char* kind,
-                                              bool selected, uint64_t graph_handle = 0,
+                                              bool selected, std::optional<bool> per_thread_api,
+                                              uint64_t graph_handle = 0,
                                               std::optional<uint64_t> graph_invocation = std::nullopt) {
   nlohmann::json result;
   if (!runtime_identity.active()) return result;
@@ -155,13 +192,16 @@ static nlohmann::json identify_runtime_launch(CUcontext ctx, CUfunction func, ui
       {"block", {dims.blockDimX, dims.blockDimY, dims.blockDimZ}},
       {"cluster_dim", {cluster.x, cluster.y, cluster.z}},
       {"cluster_dim_source", cluster_dim_source_name(cluster.source)},
-      {"stream_handle", stream},
       {"launch_kind", kind},
       {"graph_node_handle", graph_handle},
       {"graph_invocation", graph_invocation ? nlohmann::json(*graph_invocation) : nlohmann::json(nullptr)},
       {"capture_selected", selected},
       {"device_uuid", meta.runtime_identity.value("device_uuid", "")},
-      {"instrumentation_protocol", runtime_plan_requested.load() ? "cutracer.plan-runtime/1" : "legacy/v1"}};
+      {"instrumentation_protocol", runtime_plan_requested.load() ? "cutracer.plan-runtime/1" : "legacy/v1"},
+      {"stream_mem_sync_domain", std::string(kind) == "direct"
+                                     ? runtime_stream_mem_sync_domain(stream, per_thread_api.value_or(false))
+                                     : nlohmann::json(nullptr)}};
+  runtime_stream_identity(attributes, reinterpret_cast<CUstream>(stream), per_thread_api);
   // Read at every launch, so a program may name each collective before it
   // launches it. The environment is process-wide and getenv races with a
   // concurrent setenv: the program may change it only while no other thread
@@ -314,6 +354,295 @@ static void observe_runtime_module(CUcontext ctx, int is_exit, nvbit_api_cuda_t 
     default:
       break;
   }
+}
+
+static std::string runtime_uuid_hex(const CUuuid& uuid) {
+  constexpr char hex[] = "0123456789abcdef";
+  std::string out;
+  for (const auto byte : uuid.bytes) {
+    const auto value = static_cast<unsigned char>(byte);
+    out += hex[value >> 4];
+    out += hex[value & 15];
+  }
+  return out;
+}
+
+static nlohmann::json runtime_device(CUdevice device) {
+  CUuuid uuid{};
+  if (cuDeviceGetUuid(&uuid, device) != CUDA_SUCCESS) return {{"ordinal", device}, {"uuid", nullptr}};
+  return {{"ordinal", device}, {"uuid", runtime_uuid_hex(uuid)}};
+}
+
+static nlohmann::json runtime_current_device() {
+  CUdevice device = 0;
+  if (cuCtxGetDevice(&device) != CUDA_SUCCESS) return nullptr;
+  return runtime_device(device);
+}
+
+// A location of a memory allocation or access grant; a device location also
+// names the device.
+static nlohmann::json runtime_memory_location(const CUmemLocation& location) {
+  const bool device = location.type == CU_MEM_LOCATION_TYPE_DEVICE;
+  nlohmann::json out = {
+      {"type", device ? "device" : "other"}, {"type_value", static_cast<int>(location.type)}, {"id", location.id}};
+  CUdevice handle = 0;
+  if (device && cuDeviceGet(&handle, location.id) == CUDA_SUCCESS) out["device"] = runtime_device(handle);
+  return out;
+}
+
+static nlohmann::json runtime_handle_types(unsigned long long types) {
+  nlohmann::json names = nlohmann::json::array();
+  if (types & CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR) names.push_back("posix_fd");
+  if (types & CU_MEM_HANDLE_TYPE_WIN32) names.push_back("win32");
+  if (types & CU_MEM_HANDLE_TYPE_WIN32_KMT) names.push_back("win32_kmt");
+#if CUDA_VERSION >= 12030
+  if (types & CU_MEM_HANDLE_TYPE_FABRIC) names.push_back("fabric");
+#endif
+  return names;
+}
+
+// The shareable handle an export wrote or an import read (an import passes a
+// file descriptor by value). A file descriptor names nothing outside its
+// process; a fabric handle is the same bytes in every process.
+static nlohmann::json runtime_shareable(const void* handle, CUmemAllocationHandleType type, bool by_value) {
+  if (type == CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR) {
+    const int fd = by_value ? static_cast<int>(reinterpret_cast<intptr_t>(handle))
+                            : (handle ? *static_cast<const int*>(handle) : -1);
+    return {{"type", "posix_fd"}, {"fd", fd}};
+  }
+#if CUDA_VERSION >= 12030
+  if (type == CU_MEM_HANDLE_TYPE_FABRIC && handle) {
+    return {{"type", "fabric"}, {"sha256", cutracer::runtime_bytes_sha256(handle, sizeof(CUmemFabricHandle))}};
+  }
+#endif
+  return {{"type", "other"}, {"type_value", static_cast<int>(type)}};
+}
+
+static std::string runtime_status_name(const CUresult* status) {
+  if (!status) return "unknown";
+  if (*status == CUDA_SUCCESS) return "CUDA_SUCCESS";
+  const char* name = nullptr;
+  if (cuGetErrorName(*status, &name) == CUDA_SUCCESS && name) return name;
+  return std::to_string(static_cast<int>(*status));
+}
+
+// Snapshot before the driver acts, even for success-only release records.
+static void record_memory_teardown(const char* type, int is_exit, CUresult* status, uint64_t value, uint64_t size) {
+  const std::string result = is_exit ? runtime_status_name(status) : "";
+  runtime_event([&](auto& ledger) { ledger.memory_teardown(type, value, size, result); });
+}
+
+static void record_ipc_open(uint64_t context, CUdeviceptr va, const CUipcMemHandle& handle, unsigned int flags) {
+  CUdeviceptr base = 0;
+  size_t size = 0;
+  if (cuMemGetAddressRange_v2(&base, &size, va) != CUDA_SUCCESS || base != va || !size) {
+    runtime_identity_error("ipc_open_range_unavailable");
+    return;
+  }
+  nlohmann::json data = {{"handle_sha256", cutracer::runtime_bytes_sha256(handle.reserved, sizeof(handle.reserved))},
+                         {"flags", flags}};
+  runtime_event([&](auto& ledger) { ledger.memory_mapping("ipc_open", context, va, size, 0, std::move(data)); });
+}
+
+static void record_ipc_export(uint64_t context, CUdeviceptr pointer, const CUipcMemHandle& handle) {
+  CUdeviceptr base = 0;
+  size_t size = 0;
+  const bool ranged = cuMemGetAddressRange_v2(&base, &size, pointer) == CUDA_SUCCESS;
+  nlohmann::json data = {{"pointer", pointer},
+                         {"handle_sha256", cutracer::runtime_bytes_sha256(handle.reserved, sizeof(handle.reserved))},
+                         {"range_known", ranged}};
+  runtime_event([&](auto& ledger) {
+    ledger.memory_range_event("ipc_export", context, ranged ? base : pointer, ranged ? size : 0, std::move(data));
+  });
+}
+
+static void record_multicast_bind(uint64_t mc_handle, nlohmann::json data, uint64_t memory = 0) {
+  runtime_event(
+      [&](auto& ledger) { ledger.memory_handle_event("multicast_bind", mc_handle, std::move(data), memory); });
+}
+
+// Physical allocations, their mappings, legacy IPC imports and multicast
+// objects: creations once the driver returns success, teardowns at the call and
+// at its return.
+static void observe_runtime_memory(CUcontext ctx, int is_exit, nvbit_api_cuda_t cbid, void* params, CUresult* status) {
+  if (!runtime_identity.active()) return;
+  const auto context = reinterpret_cast<uint64_t>(ctx);
+  const bool created = is_exit && status && *status == CUDA_SUCCESS;
+  switch (cbid) {
+    case API_CUDA_cuMemCreate: {
+      const auto* p = static_cast<cuMemCreate_params*>(params);
+      if (!created || !p->handle) break;
+      nlohmann::json data = {{"size", p->size}, {"flags", p->flags}};
+      if (p->prop) {
+        data["location"] = runtime_memory_location(p->prop->location);
+        data["handle_types"] = runtime_handle_types(p->prop->requestedHandleTypes);
+        data["allocation_type"] = static_cast<int>(p->prop->type);
+      }
+      runtime_event([&](auto& ledger) { ledger.memory_object("memory_create", context, *p->handle, std::move(data)); });
+    } break;
+    case API_CUDA_cuMemImportFromShareableHandle: {
+      const auto* p = static_cast<cuMemImportFromShareableHandle_params*>(params);
+      if (!created || !p->handle) break;
+      nlohmann::json data = {{"handle_type", static_cast<int>(p->shHandleType)},
+                             {"shareable", runtime_shareable(p->osHandle, p->shHandleType, true)}};
+      runtime_event([&](auto& ledger) { ledger.memory_object("memory_import", context, *p->handle, std::move(data)); });
+    } break;
+    case API_CUDA_cuMemExportToShareableHandle: {
+      const auto* p = static_cast<cuMemExportToShareableHandle_params*>(params);
+      if (!created) break;
+      nlohmann::json data = {{"handle_type", static_cast<int>(p->handleType)},
+                             {"shareable", runtime_shareable(p->shareableHandle, p->handleType, false)}};
+      runtime_event([&](auto& ledger) { ledger.memory_handle_event("memory_export", p->handle, std::move(data)); });
+    } break;
+    case API_CUDA_cuMemRelease: {
+      const auto handle = static_cast<cuMemRelease_params*>(params)->handle;
+      record_memory_teardown("memory_release", is_exit, status, handle, 0);
+    } break;
+    case API_CUDA_cuMemMap: {
+      const auto* p = static_cast<cuMemMap_params*>(params);
+      if (!created) break;
+      nlohmann::json data = {{"offset", p->offset}, {"flags", p->flags}};
+      runtime_event([&](auto& ledger) {
+        ledger.memory_mapping("memory_map", context, p->ptr, p->size, p->handle, std::move(data));
+      });
+    } break;
+    case API_CUDA_cuMemSetAccess: {
+      const auto* p = static_cast<cuMemSetAccess_params*>(params);
+      if (!created) break;
+      nlohmann::json grants = nlohmann::json::array();
+      for (size_t i = 0; p->desc && i < p->count; ++i) {
+        grants.push_back({{"location", runtime_memory_location(p->desc[i].location)},
+                          {"flags", static_cast<int>(p->desc[i].flags)}});
+      }
+      runtime_event([&](auto& ledger) {
+        ledger.memory_range_event("memory_access", context, p->ptr, p->size, {{"grants", grants}});
+      });
+    } break;
+    case API_CUDA_cuMemUnmap: {
+      const auto* p = static_cast<cuMemUnmap_params*>(params);
+      record_memory_teardown("memory_unmap", is_exit, status, p->ptr, p->size);
+    } break;
+    case API_CUDA_cuMemAlloc_v2: {
+      const auto* p = static_cast<cuMemAlloc_v2_params*>(params);
+      if (!created || !p->dptr) break;
+      nlohmann::json data = {{"device", runtime_current_device()}};
+      runtime_event([&](auto& ledger) {
+        ledger.memory_mapping("memory_alloc", context, *p->dptr, p->bytesize, 0, std::move(data));
+      });
+    } break;
+    case API_CUDA_cuMemFree_v2:
+      record_memory_teardown("memory_free", is_exit, status, static_cast<cuMemFree_v2_params*>(params)->dptr, 0);
+      break;
+    case API_CUDA_cuMemFreeAsync:
+      record_memory_teardown("memory_free_async", is_exit, status, static_cast<cuMemFreeAsync_params*>(params)->dptr,
+                             0);
+      break;
+    case API_CUDA_cuMemFreeAsync_ptsz:
+      record_memory_teardown("memory_free_async", is_exit, status,
+                             static_cast<cuMemFreeAsync_ptsz_params*>(params)->dptr, 0);
+      break;
+    case API_CUDA_cuIpcGetMemHandle: {
+      const auto* p = static_cast<cuIpcGetMemHandle_params*>(params);
+      if (created && p->pHandle) record_ipc_export(context, p->dptr, *p->pHandle);
+    } break;
+    case API_CUDA_cuIpcOpenMemHandle: {
+      const auto* p = static_cast<cuIpcOpenMemHandle_params*>(params);
+      if (created && p->pdptr) record_ipc_open(context, *p->pdptr, p->handle, p->Flags);
+    } break;
+    case API_CUDA_cuIpcOpenMemHandle_v2: {
+      const auto* p = static_cast<cuIpcOpenMemHandle_v2_params*>(params);
+      if (created && p->pdptr) record_ipc_open(context, *p->pdptr, p->handle, p->Flags);
+    } break;
+    case API_CUDA_cuIpcCloseMemHandle:
+      record_memory_teardown("ipc_close", is_exit, status, static_cast<cuIpcCloseMemHandle_params*>(params)->dptr, 0);
+      break;
+    case API_CUDA_cuMulticastCreate: {
+      const auto* p = static_cast<cuMulticastCreate_params*>(params);
+      if (!created || !p->mcHandle || !p->prop) break;
+      nlohmann::json data = {{"size", p->prop->size},
+                             {"num_devices", p->prop->numDevices},
+                             {"handle_types", runtime_handle_types(p->prop->handleTypes)},
+                             {"flags", p->prop->flags}};
+      runtime_event(
+          [&](auto& ledger) { ledger.memory_object("multicast_create", context, *p->mcHandle, std::move(data)); });
+    } break;
+    case API_CUDA_cuMulticastAddDevice: {
+      const auto* p = static_cast<cuMulticastAddDevice_params*>(params);
+      if (!created) break;
+      runtime_event([&](auto& ledger) {
+        ledger.memory_handle_event("multicast_add_device", p->mcHandle, {{"device", runtime_device(p->dev)}});
+      });
+    } break;
+    case API_CUDA_cuMulticastBindMem: {
+      const auto* p = static_cast<cuMulticastBindMem_params*>(params);
+      if (!created) break;
+      record_multicast_bind(p->mcHandle,
+                            {{"mc_offset", p->mcOffset},
+                             {"mem_offset", p->memOffset},
+                             {"size", p->size},
+                             {"flags", p->flags},
+                             {"device", nullptr}},
+                            p->memHandle);
+    } break;
+    case API_CUDA_cuMulticastBindMem_v2: {
+      const auto* p = static_cast<cuMulticastBindMem_v2_params*>(params);
+      if (!created) break;
+      record_multicast_bind(p->mcHandle,
+                            {{"mc_offset", p->mcOffset},
+                             {"mem_offset", p->memOffset},
+                             {"size", p->size},
+                             {"flags", p->flags},
+                             {"device", runtime_device(p->dev)}},
+                            p->memHandle);
+    } break;
+    case API_CUDA_cuMulticastBindAddr: {
+      const auto* p = static_cast<cuMulticastBindAddr_params*>(params);
+      if (!created) break;
+      record_multicast_bind(
+          p->mcHandle,
+          {{"mc_offset", p->mcOffset}, {"va", p->memptr}, {"size", p->size}, {"flags", p->flags}, {"device", nullptr}});
+    } break;
+    case API_CUDA_cuMulticastBindAddr_v2: {
+      const auto* p = static_cast<cuMulticastBindAddr_v2_params*>(params);
+      if (!created) break;
+      record_multicast_bind(p->mcHandle, {{"mc_offset", p->mcOffset},
+                                          {"va", p->memptr},
+                                          {"size", p->size},
+                                          {"flags", p->flags},
+                                          {"device", runtime_device(p->dev)}});
+    } break;
+    case API_CUDA_cuMulticastUnbind: {
+      const auto* p = static_cast<cuMulticastUnbind_params*>(params);
+      nlohmann::json data = {{"phase", is_exit ? "return" : "call"},
+                             {"device", runtime_device(p->dev)},
+                             {"mc_offset", p->mcOffset},
+                             {"size", p->size}};
+      if (is_exit) data["result"] = runtime_status_name(status);
+      runtime_event(
+          [&](auto& ledger) { ledger.memory_handle_event("multicast_unbind", p->mcHandle, std::move(data)); });
+    } break;
+    default:
+      break;
+  }
+}
+
+// A host wait for the device work of a stream or context, at its call and at
+// its return. Tool-internal waits are not callbacks and are not recorded.
+static void observe_runtime_sync(CUcontext ctx, int is_exit, nvbit_api_cuda_t cbid, void* params, CUresult* status) {
+  if (!runtime_identity.active()) return;
+  nlohmann::json data = {{"phase", is_exit ? "return" : "call"}};
+  std::string type = "stream_synchronize";
+  if (cbid == API_CUDA_cuStreamSynchronize) {
+    runtime_stream_identity(data, static_cast<cuStreamSynchronize_params*>(params)->hStream, false);
+  } else if (cbid == API_CUDA_cuStreamSynchronize_ptsz) {
+    runtime_stream_identity(data, static_cast<cuStreamSynchronize_ptsz_params*>(params)->hStream, true);
+  } else if (cbid == API_CUDA_cuCtxSynchronize) {
+    type = "context_synchronize";
+  } else {
+    return;
+  }
+  if (is_exit) data["result"] = runtime_status_name(status);
+  runtime_event([&](auto& ledger) { ledger.synchronize(type, reinterpret_cast<uint64_t>(ctx), std::move(data)); });
 }
 
 static void start_runtime_identity() {

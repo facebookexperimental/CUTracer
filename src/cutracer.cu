@@ -166,6 +166,13 @@ static nlohmann::json describe_direct_launch_attributes(nvbit_api_cuda_t cbid, v
   return cutracer::describe_launch_attributes(nullptr, 0, cooperative);
 }
 
+// Whether a launch API takes stream 0 as the calling thread's per-thread
+// default stream.
+static bool per_thread_launch_api(nvbit_api_cuda_t cbid) {
+  return cbid == API_CUDA_cuLaunchKernel_ptsz || cbid == API_CUDA_cuLaunchKernelEx_ptsz ||
+         cbid == API_CUDA_cuLaunchCooperativeKernel_ptsz;
+}
+
 enum class ClusterDimSource {
   UNKNOWN,
   LAUNCH_ATTRIBUTE,
@@ -1753,7 +1760,7 @@ static bool enter_kernel_launch(CUcontext ctx, CUfunction func, std::optional<ui
       runtime_event([&](auto& ledger) { ledger.gap("legacy_launch_geometry_unavailable"); });
     } else {
       runtime_launch = identify_runtime_launch(ctx, func, kernel_launch_id, dims, cluster, runtime_stream, "direct",
-                                               should_instrument);
+                                               should_instrument, per_thread_launch_api(cbid));
       if (!runtime_launch.is_null()) {
         std::lock_guard<std::mutex> lock(ctx_state->identified_launches_mutex);
         ctx_state->identified_launches.insert(kernel_launch_id);
@@ -2180,6 +2187,8 @@ void nvbit_at_cuda_event(CUcontext ctx, int is_exit, nvbit_api_cuda_t cbid, cons
   };
 
   observe_runtime_module(ctx, is_exit, cbid, name, params, pStatus);
+  observe_runtime_memory(ctx, is_exit, cbid, params, pStatus);
+  observe_runtime_sync(ctx, is_exit, cbid, params, pStatus);
 
   switch (cbid) {
     // Identify all the possible CUDA launch events without stream
@@ -2547,7 +2556,7 @@ void nvbit_at_graph_node_launch(CUcontext ctx, CUfunction func, CUstream stream,
   }
   const auto runtime_launch =
       identify_runtime_launch(ctx, func, kernel_launch_id, dims, cluster, reinterpret_cast<uint64_t>(stream), "graph",
-                              capture_selected, launch_handle, graph_invocation);
+                              capture_selected, std::nullopt, launch_handle, graph_invocation);
   if (!runtime_launch.is_null()) {
     if (!graph_invocation) {
       runtime_identity_error("graph_node_without_matching_invocation");

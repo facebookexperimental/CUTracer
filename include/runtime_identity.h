@@ -59,7 +59,16 @@ struct RuntimeIdentityLimits {
   size_t functions = 100000;
   size_t pending_launches = 1000000;
   size_t retired_launch_ids = 65536;
+  // Live allocation handles plus live mappings.
+  size_t memory_objects = 1000000;
 };
+
+// Attribute queries use the driver's per-thread sentinel for a zero stream
+// passed to a per-thread API. The manifest retains the original handle.
+template <class Stream>
+Stream runtime_domain_stream(Stream stream, bool per_thread_api, Stream per_thread_stream) {
+  return !stream && per_thread_api ? per_thread_stream : stream;
+}
 
 // Host-only ledger. Its inputs come from actual CUDA/NVBit callbacks; the
 // ledger itself does not turn caller-supplied attributes into hardware facts.
@@ -83,6 +92,37 @@ class RuntimeIdentityLedger {
   void complete(uint64_t context, uint64_t launch_id, bool kernel_completed, bool channel_drained);
   void gap(const std::string& reason);
   void plan_event(const std::string& type, Json data);
+
+  // Memory lifecycle: physical allocations, the address ranges that map them,
+  // legacy IPC imports and multicast objects, as the program created and
+  // retired them. Every object gets a key per lifetime, so a reused handle
+  // value or address range names a new object; a handle or address the ledger
+  // did not see created is recorded with a null key. Records say what the
+  // program asked of the driver, never that a device access was backed.
+  //
+  // memory_object: a new handle (memory_create, memory_import,
+  // multicast_create). Returns its key.
+  std::string memory_object(const std::string& type, uint64_t context, uint64_t handle, Json data);
+  // memory_handle_event: an operation on a live handle (memory_export,
+  // multicast_add_device, multicast_bind, multicast_unbind).
+  // `other` is the allocation handle a multicast_bind binds, 0 for none.
+  Json memory_handle_event(const std::string& type, uint64_t handle, Json data, uint64_t other = 0);
+  // memory_mapping: a new address range (memory_map of a handle, memory_alloc,
+  // ipc_open). Returns the mapping key.
+  std::string memory_mapping(const std::string& type, uint64_t context, uint64_t va, uint64_t size, uint64_t handle,
+                             Json data);
+  // memory_range_event: an operation on an address range that ends nothing
+  // (memory_access, ipc_export); it names the live mappings the range overlaps.
+  Json memory_range_event(const std::string& type, uint64_t context, uint64_t va, uint64_t size, Json data);
+  // Pair driver entry (empty result) and exit on the calling thread. Snapshot
+  // the handle (memory_release), overlapping mappings (memory_unmap) or exact
+  // base (memory_free, memory_free_async, ipc_close) at entry. Only a successful
+  // return retires them. Releases publish a single success record; ranges publish both phases.
+  Json memory_teardown(const std::string& type, uint64_t value, uint64_t size, const std::string& result);
+  // A host wait for device work (stream_synchronize, context_synchronize),
+  // recorded at its call and at its return: a successful return shows that the
+  // work issued to the stream (or context) before the call has completed.
+  Json synchronize(const std::string& type, uint64_t context, Json data);
   void finish();
 
   const std::string& process_key() const {
@@ -106,6 +146,18 @@ class RuntimeIdentityLedger {
     bool capture_selected;
   };
 
+  struct MemoryHandle {
+    std::string key;
+    std::string kind;  // "allocation" or "multicast"
+  };
+
+  struct MemoryMapping {
+    std::string key;
+    uint64_t size;
+    uint64_t context;
+    bool context_owned;  // memory_alloc and ipc_open ranges end with their context
+  };
+
   using HandleKey = std::pair<uint64_t, uint64_t>;
   std::string module_locked(uint64_t context, uint64_t module, const std::string& api, bool observed);
   Json function_locked(uint64_t context, uint64_t module, uint64_t function, Json attributes);
@@ -113,6 +165,23 @@ class RuntimeIdentityLedger {
   void emit(const std::string& type, Json data);
   void live() const;
   Context& context(uint64_t handle);
+  std::string memory_key(const std::string& type, uint64_t value);
+  void memory_budget() const;
+  using MappingIterator = std::map<uint64_t, MemoryMapping>::iterator;
+  using MappingRange = std::pair<MappingIterator, MappingIterator>;
+  MappingRange overlapping_mappings(uint64_t va, uint64_t size);
+  static Json mapping_keys(MappingRange range);
+
+  struct MemoryTeardown {
+    std::string type;
+    uint64_t value, size;
+    std::optional<MemoryHandle> object;
+    std::vector<std::pair<uint64_t, std::string>> mappings;
+  };
+
+  std::map<uint64_t, std::vector<MemoryTeardown>> memory_calls_;  // by host thread
+  MemoryTeardown take_memory_call(const std::string& type, uint64_t value, uint64_t size);
+
   std::mutex mutex_;
   Sink sink_;
   RuntimeIdentityLimits limits_;
@@ -126,6 +195,9 @@ class RuntimeIdentityLedger {
   std::map<uint64_t, Launch> pending_;
   std::set<uint64_t> retired_launch_ids_;
   std::deque<uint64_t> retired_launch_order_;
+  uint64_t memory_counter_ = 0;
+  std::map<uint64_t, MemoryHandle> memory_handles_;
+  std::map<uint64_t, MemoryMapping> memory_mappings_;  // by base address
 };
 
 // Holds the ledger and its sink resources across callback/termination races.
@@ -143,6 +215,8 @@ class RuntimeIdentitySession {
 };
 
 std::string runtime_digest(const nlohmann::json& value);
+// SHA-256 of raw bytes (an IPC or fabric handle), lower-case hex.
+std::string runtime_bytes_sha256(const void* data, size_t size);
 nlohmann::json runtime_process_identity(const std::string& tool_sha256);
 
 // The group tags a caller gives a launch (CUTRACER_GROUP_TAGS):

@@ -8,6 +8,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdlib>
 #include <fstream>
 #include <sstream>
@@ -47,6 +48,14 @@ void RuntimeIdentitySession::stop() {
 
 namespace {
 using Json = nlohmann::json;
+
+// A native thread id can be reused after thread exit. The token identifies
+// one host-thread lifetime within this process, including its default stream.
+uint64_t host_thread_key() {
+  static std::atomic<uint64_t> next{1};
+  static thread_local const uint64_t key = next.fetch_add(1, std::memory_order_relaxed);
+  return key;
+}
 
 std::string read_line(const char* path) {
   std::ifstream input(path);
@@ -147,6 +156,11 @@ void RuntimeGraphTracker::clear(uint64_t context) {
 
 std::string runtime_digest(const Json& value) {
   return picosha2::hash256_hex_string(value.dump(-1, ' ', true));
+}
+
+std::string runtime_bytes_sha256(const void* data, size_t size) {
+  const auto* bytes = static_cast<const unsigned char*>(data);
+  return picosha2::hash256_hex_string(bytes, bytes + size);
 }
 
 Json runtime_group_tags(const std::string& text) {
@@ -304,6 +318,8 @@ void RuntimeIdentityLedger::context_end(uint64_t handle) {
   erase_where(modules_, in_context);
   erase_where(functions_, in_context);
   erase_where(failed_functions_, in_context);
+  erase_where(memory_mappings_,
+              [handle](const auto& entry) { return entry.second.context_owned && entry.second.context == handle; });
   contexts_.erase(handle);
   if (!incomplete.empty()) {
     gap_ = true;
@@ -456,6 +472,7 @@ Json RuntimeIdentityLedger::launch(uint64_t ctx, uint64_t function, uint64_t id,
   attributes["function"] = binding.at("function");
   attributes["entry"] = binding.at("entry");
   attributes["cubin_sha256"] = binding.at("cubin_sha256");
+  attributes["host_thread"] = host_thread_key();
   attributes["launch_id"] = id;
   attributes["kernel_ordinal"] = current.ordinals[ordinal_key]++;
   attributes["launch"] = runtime_digest(attributes);
@@ -508,6 +525,240 @@ void RuntimeIdentityLedger::plan_event(const std::string& type, Json data) {
   emit(type, std::move(data));
 }
 
+std::string RuntimeIdentityLedger::memory_key(const std::string& type, uint64_t value) {
+  return runtime_digest(
+      Json{{"process", process_key_}, {"memory_ordinal", memory_counter_++}, {"type", type}, {"value", value}});
+}
+
+void RuntimeIdentityLedger::memory_budget() const {
+  if (memory_handles_.size() + memory_mappings_.size() >= limits_.memory_objects) {
+    throw std::logic_error("Excessive live memory objects");
+  }
+}
+
+RuntimeIdentityLedger::MappingRange RuntimeIdentityLedger::overlapping_mappings(uint64_t va, uint64_t size) {
+  // Live mappings are disjoint. Only the immediate predecessor can straddle va.
+  auto first = memory_mappings_.lower_bound(va);
+  if (first != memory_mappings_.begin()) {
+    auto previous = first;
+    --previous;
+    if (va - previous->first < previous->second.size) {
+      first = previous;
+    }
+  }
+  auto last = first;
+  const auto length = std::max<uint64_t>(size, 1);
+  while (last != memory_mappings_.end() && (last->first < va || last->first - va < length)) {
+    ++last;
+  }
+  return {first, last};
+}
+
+Json RuntimeIdentityLedger::mapping_keys(MappingRange range) {
+  Json keys = Json::array();
+  for (auto it = range.first; it != range.second; ++it) {
+    keys.push_back(it->second.key);
+  }
+  return keys;
+}
+
+std::string RuntimeIdentityLedger::memory_object(const std::string& type, uint64_t ctx, uint64_t handle, Json data) {
+  static const std::map<std::string, std::string> kinds = {
+      {"memory_create", "allocation"}, {"memory_import", "allocation"}, {"multicast_create", "multicast"}};
+  const auto kind = kinds.find(type);
+  if (kind == kinds.end() || !handle || !data.is_object()) {
+    throw std::invalid_argument("Invalid memory object record");
+  }
+  std::lock_guard<std::mutex> lock(mutex_);
+  live();
+  // The driver returned this handle value for a new object: a live binding of
+  // the same value is stale (its release was not observed).
+  const bool replaced = memory_handles_.erase(handle) > 0;
+  memory_budget();
+  const auto key = memory_key(type, handle);
+  const auto context_it = contexts_.find(ctx);
+  data["context"] = context_it == contexts_.end() ? Json(nullptr) : Json(context_it->second.key);
+  data["handle"] = handle;
+  data[kind->second] = key;
+  if (replaced) {
+    data["replaced_live_handle"] = true;
+  }
+  emit(type, std::move(data));
+  memory_handles_[handle] = MemoryHandle{key, kind->second};
+  return key;
+}
+
+Json RuntimeIdentityLedger::memory_handle_event(const std::string& type, uint64_t handle, Json data, uint64_t other) {
+  static const std::set<std::string> types = {"memory_export", "multicast_add_device", "multicast_bind",
+                                              "multicast_unbind"};
+  if (!types.count(type) || !data.is_object()) {
+    throw std::invalid_argument("Invalid memory handle record");
+  }
+  std::lock_guard<std::mutex> lock(mutex_);
+  live();
+  const auto it = memory_handles_.find(handle);
+  const bool known = it != memory_handles_.end();
+  data["handle"] = handle;
+  data["object"] = known ? Json(it->second.key) : Json(nullptr);
+  data["object_kind"] = known ? Json(it->second.kind) : Json(nullptr);
+  if (other) {
+    const auto bound = memory_handles_.find(other);
+    data["allocation_handle"] = other;
+    data["allocation"] = bound == memory_handles_.end() ? Json(nullptr) : Json(bound->second.key);
+  }
+  if (data.contains("va") && data.contains("size")) {
+    data["mappings"] = mapping_keys(overlapping_mappings(data["va"].get<uint64_t>(), data["size"].get<uint64_t>()));
+  }
+  emit(type, data);
+  return data;
+}
+
+std::string RuntimeIdentityLedger::memory_mapping(const std::string& type, uint64_t ctx, uint64_t va, uint64_t size,
+                                                  uint64_t handle, Json data) {
+  static const std::set<std::string> types = {"memory_map", "memory_alloc", "ipc_open"};
+  if (!types.count(type) || !va || !size || !data.is_object()) {
+    throw std::invalid_argument("Invalid memory mapping record");
+  }
+  std::lock_guard<std::mutex> lock(mutex_);
+  live();
+  // The driver mapped this range again: mappings over it whose end was not
+  // observed are gone.
+  const auto overlaps = overlapping_mappings(va, size);
+  if (overlaps.first != overlaps.second) {
+    data["replaced_mappings"] = mapping_keys(overlaps);
+    memory_mappings_.erase(overlaps.first, overlaps.second);
+  }
+  memory_budget();
+  const auto key = memory_key(type, va);
+  const auto context_it = contexts_.find(ctx);
+  data["context"] = context_it == contexts_.end() ? Json(nullptr) : Json(context_it->second.key);
+  data["mapping"] = key;
+  data["va"] = va;
+  data["size"] = size;
+  if (type == "memory_map") {
+    const auto it = memory_handles_.find(handle);
+    const bool known = it != memory_handles_.end();
+    data["handle"] = handle;
+    data["object"] = known ? Json(it->second.key) : Json(nullptr);
+    data["object_kind"] = known ? Json(it->second.kind) : Json(nullptr);
+  } else if (type == "memory_alloc") {
+    data["allocation"] = memory_key("memory_alloc_allocation", va);
+  }
+  emit(type, std::move(data));
+  memory_mappings_[va] = MemoryMapping{key, size, ctx, type != "memory_map"};
+  return key;
+}
+
+Json RuntimeIdentityLedger::memory_range_event(const std::string& type, uint64_t ctx, uint64_t va, uint64_t size,
+                                               Json data) {
+  static const std::set<std::string> types = {"memory_access", "ipc_export"};
+  if (!types.count(type) || !data.is_object()) {
+    throw std::invalid_argument("Invalid memory range record");
+  }
+  std::lock_guard<std::mutex> lock(mutex_);
+  live();
+  const auto context_it = contexts_.find(ctx);
+  data["context"] = context_it == contexts_.end() ? Json(nullptr) : Json(context_it->second.key);
+  data["va"] = va;
+  data["size"] = size;
+  data["mappings"] = mapping_keys(overlapping_mappings(va, size));
+  emit(type, data);
+  return data;
+}
+
+Json RuntimeIdentityLedger::synchronize(const std::string& type, uint64_t ctx, Json data) {
+  static const std::set<std::string> types = {"stream_synchronize", "context_synchronize"};
+  if (!types.count(type) || !data.is_object()) {
+    throw std::invalid_argument("Invalid synchronization record");
+  }
+  std::lock_guard<std::mutex> lock(mutex_);
+  live();
+  const auto context_it = contexts_.find(ctx);
+  data["context"] = context_it == contexts_.end() ? Json(nullptr) : Json(context_it->second.key);
+  data["host_thread"] = host_thread_key();
+  emit(type, data);
+  return data;
+}
+
+RuntimeIdentityLedger::MemoryTeardown RuntimeIdentityLedger::take_memory_call(const std::string& type, uint64_t value,
+                                                                              uint64_t size) {
+  const auto it = memory_calls_.find(host_thread_key());
+  if (it == memory_calls_.end() || it->second.empty()) {
+    throw std::logic_error("Memory teardown return without a call");
+  }
+  auto& stack = it->second;
+  auto call = std::move(stack.back());
+  if (call.type != type || call.value != value || call.size != size) {
+    memory_calls_.erase(it);
+    throw std::logic_error("Mismatched memory teardown return");
+  }
+  stack.pop_back();
+  if (stack.empty()) memory_calls_.erase(it);
+  return call;
+}
+
+Json RuntimeIdentityLedger::memory_teardown(const std::string& type, uint64_t value, uint64_t size,
+                                            const std::string& result) {
+  static const std::set<std::string> types = {"memory_release", "memory_unmap", "memory_free", "memory_free_async",
+                                              "ipc_close"};
+  if (!types.count(type)) {
+    throw std::invalid_argument("Invalid memory teardown record");
+  }
+  std::lock_guard<std::mutex> lock(mutex_);
+  live();
+  const bool entry = result.empty();
+  const bool release = type == "memory_release";
+  MemoryTeardown call{type, value, size, std::nullopt, {}};
+  if (!entry) {
+    call = take_memory_call(type, value, size);
+  } else if (release) {
+    const auto it = memory_handles_.find(value);
+    if (it != memory_handles_.end()) call.object = it->second;
+  } else if (size) {
+    const auto [first, last] = overlapping_mappings(value, size);
+    for (auto it = first; it != last; ++it) {
+      call.mappings.emplace_back(it->first, it->second.key);
+    }
+  } else if (const auto it = memory_mappings_.find(value); it != memory_mappings_.end()) {
+    call.mappings.emplace_back(value, it->second.key);
+  }
+
+  // A driver call may nest, or another thread may already have published a
+  // new lifetime at the same address or handle before this thread returns.
+  if (release) {
+    if (entry) {
+      memory_calls_[host_thread_key()].push_back(std::move(call));
+      return nullptr;
+    }
+    if (result != "CUDA_SUCCESS") return nullptr;
+    const auto it = memory_handles_.find(value);
+    if (call.object && it != memory_handles_.end() && it->second.key == call.object->key) {
+      memory_handles_.erase(it);
+    }
+    Json data = {{"handle", value},
+                 {"object", call.object ? Json(call.object->key) : Json(nullptr)},
+                 {"object_kind", call.object ? Json(call.object->kind) : Json(nullptr)}};
+    emit(type, data);
+    return data;
+  }
+
+  Json keys = Json::array();
+  for (const auto& [base, key] : call.mappings) {
+    keys.push_back(key);
+    if (result == "CUDA_SUCCESS") {
+      const auto it = memory_mappings_.find(base);
+      if (it != memory_mappings_.end() && it->second.key == key) memory_mappings_.erase(it);
+    }
+  }
+  if (entry) memory_calls_[host_thread_key()].push_back(std::move(call));
+  Json data = {{"va", value}, {"size", size}, {"phase", entry ? "call" : "return"}, {"mappings", std::move(keys)}};
+  if (!entry) data["result"] = result;
+  const bool async = type == "memory_free_async";
+  if (async) data["stream_ordered"] = true;
+  emit(async ? "memory_free" : type, data);
+  return data;
+}
+
 void RuntimeIdentityLedger::finish() {
   std::lock_guard<std::mutex> lock(mutex_);
   if (finished_) {
@@ -515,7 +766,7 @@ void RuntimeIdentityLedger::finish() {
   }
   emit("process_end", {{"pending_launches", pending_.size()},
                        {"live_contexts", contexts_.size()},
-                       {"has_gaps", gap_ || !pending_.empty()},
+                       {"has_gaps", gap_ || !pending_.empty() || !memory_calls_.empty()},
                        {"trace_footers_required", true}});
   finished_ = true;
 }
