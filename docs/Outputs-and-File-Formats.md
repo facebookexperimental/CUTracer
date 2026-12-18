@@ -10,6 +10,8 @@
 - Purpose: Detailed per-kernel trace output (register, memory, TMA, or opcode records) when relevant instrumentation modes are active.
 - The file extension depends on the trace format selected via `CUTRACER_TRACE_FORMAT` (see below).
 - With the [runtime identity manifest](#runtime-identity-manifest-) enabled, a launch that has a launch record is written to `capture_<launch>.{log,ndjson,ndjson.zst,clp}` instead, where `<launch>` is that record's key.
+- An NDJSON trace ends with a `capture_completion` record: `status` is `complete` only when the kernel completed, the channel drained, no record was dropped and `errors` is empty. A CUDA graph node's trace completes with the `cuGraphLaunch` that ran it: NVBit reports each kernel node while the launching thread is inside that call, so a node reported by that thread for that stream belongs to the launch, and once the graph has completed and the channel has drained its trace is complete. A node reported outside such a call (another thread or stream, or no graph launch in progress) cannot be tied to a launch and its trace keeps the error `graph_launch_completion_unverified`.
+- NVBit sets a graph node's tool argument at the node's first launch and keeps it, so a replayed node's records carry the launch id of that first launch. CUTracer writes such records into the trace of the node's launch in flight. When two launches of one node are in flight at once (possible with `--nonblocking-launches`), their records cannot be told apart and both traces carry the error `graph_node_launches_overlap`.
 
 ## Histogram CSV 📄
 

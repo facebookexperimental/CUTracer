@@ -6,6 +6,9 @@
 
 // NVBit callback implementation details. Included once after the shared tool
 // state and launch geometry definitions in cutracer.cu.
+#include <sys/syscall.h>
+#include <unistd.h>
+
 #include <cstdlib>
 #include <stdexcept>
 
@@ -14,6 +17,11 @@
 
 static KernelFuncMetadata& get_or_create_kernel_func_metadata(CUfunction func, CUcontext ctx);
 static void dump_kernel_cubin(CUcontext ctx, CUfunction func, KernelFuncMetadata& meta);
+
+// The kernel's id of the calling thread.
+static uint64_t host_thread_id() {
+  return static_cast<uint64_t>(syscall(SYS_gettid));
+}
 
 static cutracer::RuntimeIdentitySession runtime_identity;
 static std::atomic<bool> runtime_plan_requested{false};

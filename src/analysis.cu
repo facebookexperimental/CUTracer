@@ -28,6 +28,7 @@
 #include "instrument.h"
 #include "instrument_metadata.h"
 #include "log.h"
+#include "message_launch_id.h"
 #include "plan_runtime.h"
 #include "trace_writer.h"
 #include "utils/channel.hpp"
@@ -336,35 +337,6 @@ void dump_histograms_to_csv(CUcontext ctx, CUfunction func, uint32_t iteration,
   }
   fclose(fp);
   loprintf("Histogram data dumped to %s\n", csv_filename.c_str());
-}
-
-/**
- * @brief Extract kernel launch ID from different message types
- *
- * This helper function provides a unified interface to retrieve the kernel_launch_id
- * field from various message structures. It's used for kernel boundary detection
- * to determine when processing transitions from one CUDA kernel to another.
- *
- * @param header Pointer to the message header containing the message type
- * @return The kernel launch ID for the message, or 0 if the message type is unknown
- */
-static uint64_t get_kernel_launch_id(const message_header_t* header) {
-  switch (header->type) {
-    case MSG_TYPE_REG_INFO:
-      return ((const reg_info_t*)header)->kernel_launch_id;
-    case MSG_TYPE_OPCODE_ONLY:
-      return ((const opcode_only_t*)header)->kernel_launch_id;
-    case MSG_TYPE_MEM_ADDR_ACCESS:
-      return ((const mem_addr_access_t*)header)->kernel_launch_id;
-    case MSG_TYPE_MEM_VALUE_ACCESS:
-      return ((const mem_value_access_t*)header)->kernel_launch_id;
-    case MSG_TYPE_TMA_ACCESS:
-      return ((const tma_access_t*)header)->kernel_launch_id;
-    case MSG_TYPE_PLAN_OBSERVATION:
-      return ((const plan_observation_t*)header)->kernel_launch_id;
-    default:
-      return 0;  // Invalid/unknown message type - no kernel ID available
-  }
 }
 
 static size_t get_message_size(message_type_t type) {
@@ -904,6 +876,7 @@ static void mark_dropped_record(CTXstate* state, uint64_t launch_id, const std::
 
 static void finish_requested_captures(CUcontext ctx, CTXstate* state) {
   for (const auto& request : state->capture_completions.take_at_chunk_boundary()) {
+    state->graph_node_tags.retire(request.launch_id);
     std::unique_lock<std::shared_mutex> lock(state->writers_mutex);
     const auto writer = state->trace_writers.find(request.launch_id);
     if (writer == state->trace_writers.end() || !writer->second) {
@@ -977,7 +950,8 @@ void* recv_thread_fun(void* args) {
     // NVBit flush waits for recv() to copy and acknowledge its final chunk.
     // Consume requests here, after fully parsing the preceding copied chunk.
     finish_requested_captures(ctx, ctx_state);
-    uint32_t num_recv_bytes = ch_host->recv(recv_buffer, channel_buffer_size);
+    const auto [num_recv_bytes, chunk_tag_epoch] =
+        ctx_state->graph_node_tags.receive(*ch_host, recv_buffer, channel_buffer_size);
 
     if (num_recv_bytes > 0) {
       // Update last data received time for no-data hang detection
@@ -1020,6 +994,16 @@ void* recv_thread_fun(void* args) {
         }
 
         uint64_t current_launch_id = get_kernel_launch_id(header);
+        // A replayed graph node still carries its first launch's id.
+        if (const auto node_launch = ctx_state->graph_node_tags.reroute(current_launch_id, chunk_tag_epoch)) {
+          set_kernel_launch_id(header, *node_launch);
+          current_launch_id = *node_launch;
+        }
+        if (!matches_capture_writer(header, current_launch_id)) {
+          mark_channel_failure(ctx_state, "capture_writer_id_mismatch");
+          num_processed_bytes += message_size;
+          continue;
+        }
         if (!has_capture_writer(ctx_state, current_launch_id)) {
           if (!ctx_state->channel_failed) {
             loprintf("ERROR: channel record has no capture writer: launch_id=%lu type=%d\n", current_launch_id,

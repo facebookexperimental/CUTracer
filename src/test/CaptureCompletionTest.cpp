@@ -12,12 +12,14 @@
 #include <map>
 #include <memory>
 #include <nlohmann/json.hpp>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
 
 #include "TemporaryDirectoryTest.h"
 #include "capture_completion.h"
+#include "message_launch_id.h"
 #include "trace_writer.h"
 
 // TraceWriter references the extern configuration variable from env_config.h.
@@ -25,6 +27,33 @@
 int zstd_compression_level = 9;
 
 namespace {
+
+template <typename Packet>
+void checkLaunchId(message_type_t type) {
+  Packet packet{};
+  packet.header.type = type;
+  packet.kernel_launch_id = 11;
+  EXPECT_EQ(get_kernel_launch_id(&packet.header), 11);
+  EXPECT_FALSE(matches_capture_writer(&packet.header, 22));
+  set_kernel_launch_id(&packet.header, 22);
+  EXPECT_EQ(packet.kernel_launch_id, 22);
+  EXPECT_EQ(get_kernel_launch_id(&packet.header), 22);
+  EXPECT_TRUE(matches_capture_writer(&packet.header, 22));
+  EXPECT_FALSE(matches_capture_writer(&packet.header, 11));
+}
+
+TEST(MessageLaunchIdTest, EveryChannelPacketFollowsTheReplayWriter) {
+  static_assert(MSG_TYPE_COUNT == 6, "Exercise every channel message here");
+  checkLaunchId<reg_info_t>(MSG_TYPE_REG_INFO);
+  checkLaunchId<mem_addr_access_t>(MSG_TYPE_MEM_ADDR_ACCESS);
+  checkLaunchId<opcode_only_t>(MSG_TYPE_OPCODE_ONLY);
+  checkLaunchId<mem_value_access_t>(MSG_TYPE_MEM_VALUE_ACCESS);
+  checkLaunchId<tma_access_t>(MSG_TYPE_TMA_ACCESS);
+  checkLaunchId<plan_observation_t>(MSG_TYPE_PLAN_OBSERVATION);
+  message_header_t unknown{};
+  unknown.type = MSG_TYPE_COUNT;
+  EXPECT_FALSE(matches_capture_writer(&unknown, 0));
+}
 
 class CaptureCompletionTest : public cutracer::test::TemporaryDirectoryTest {
  protected:
@@ -287,42 +316,67 @@ TEST_F(CaptureCompletionTest, InterleavedLaunchesKeepTheirOwnWriters) {
   EXPECT_EQ(records("9").back()["grid_launch_id"], 9);
 }
 
+// The receiver's handling of one request (finish_requested_captures).
+void finish_like_receiver(TraceWriter& writer, const CaptureCompletionRequest& request) {
+  if (!request.error.empty()) writer.mark_capture_error(request.error);
+  writer.finish(request.launch_id, request.kernel_completed, request.channel_drained);
+}
+
 TEST_F(CaptureCompletionTest, GraphDrainIncludesEmptyLaunchAndRetiresTheBatch) {
   TraceWriter active(path("graph_active"), 2);
   TraceWriter empty(path("graph_empty"), 2);
-  active.mark_capture_error("graph_launch_completion_unverified");
-  empty.mark_capture_error("graph_launch_completion_unverified");
   CaptureCompletionQueue queue;
-  queue.register_graph_launch(3);
-  queue.register_graph_launch(9);
+  queue.begin_graph_launch(/*thread=*/11, /*stream=*/5, /*exec=*/42);
+  queue.register_graph_launch(3, 11, 5);
+  queue.register_graph_launch(9, 11, 5);
   ASSERT_TRUE(record(active, 3, 0));
   queue.request_graph_completion(true, true, "");
   ASSERT_TRUE(record(active, 3, 1));
   const auto ready = queue.take_at_chunk_boundary();
   ASSERT_EQ(ready.size(), 2);
-  active.finish(ready[0].launch_id, ready[0].kernel_completed, ready[0].channel_drained);
-  empty.finish(ready[1].launch_id, ready[1].kernel_completed, ready[1].channel_drained);
+  finish_like_receiver(active, ready[0]);
+  finish_like_receiver(empty, ready[1]);
   const auto empty_rows = records("graph_empty");
   ASSERT_EQ(empty_rows.size(), 1);
-  const nlohmann::json expected = {
-      {"type", "capture_completion"}, {"version", 1},
-      {"grid_launch_id", 9},          {"kernel_completed", true},
-      {"channel_drained", true},      {"trace_records_written", 0},
-      {"dropped_records", 0},         {"errors", nlohmann::json::array({"graph_launch_completion_unverified"})},
-      {"status", "incomplete"}};
+  const nlohmann::json expected = {{"type", "capture_completion"}, {"version", 1},
+                                   {"grid_launch_id", 9},          {"kernel_completed", true},
+                                   {"channel_drained", true},      {"trace_records_written", 0},
+                                   {"dropped_records", 0},         {"errors", nlohmann::json::array()},
+                                   {"status", "complete"}};
   EXPECT_EQ(empty_rows.back(), expected);
   const auto active_rows = records("graph_active");
   ASSERT_EQ(active_rows.size(), 3);
   EXPECT_EQ(active_rows.back()["trace_records_written"], 2);
-  EXPECT_EQ(active_rows.back()["status"], "incomplete");
+  EXPECT_EQ(active_rows.back()["status"], "complete");
 
-  queue.register_graph_launch(17);
+  queue.begin_graph_launch(11, 5, /*exec=*/42);
+  queue.register_graph_launch(17, 11, 5);
   queue.request_graph_completion(true, true, "");
   const auto next = queue.take_at_chunk_boundary();
   ASSERT_EQ(next.size(), 1);
   EXPECT_EQ(next[0].launch_id, 17);
   queue.request_graph_completion(true, true, "");
   EXPECT_TRUE(queue.take_at_chunk_boundary().empty());
+}
+
+TEST_F(CaptureCompletionTest, AGraphNodeNoGraphLaunchOwnsStaysUnverified) {
+  CaptureCompletionQueue queue;
+  EXPECT_EQ(queue.register_graph_launch(2, 11, 5), std::nullopt);  // before any graph launch
+  queue.begin_graph_launch(11, 5, /*exec=*/42);
+  EXPECT_EQ(queue.register_graph_launch(3, 11, 5), 42);
+  EXPECT_EQ(queue.register_graph_launch(4, 12, 5), std::nullopt);  // another thread
+  EXPECT_EQ(queue.register_graph_launch(6, 11, 7), std::nullopt);  // another stream
+  queue.request_graph_completion(true, true, "");
+  std::map<uint64_t, std::string> errors;
+  for (const auto& request : queue.take_at_chunk_boundary()) errors[request.launch_id] = request.error;
+  const std::string unverified = CaptureCompletionQueue::kGraphCompletionUnverified;
+  const std::map<uint64_t, std::string> expected = {{2, unverified}, {3, ""}, {4, unverified}, {6, unverified}};
+  EXPECT_EQ(errors, expected);
+
+  TraceWriter node(path("graph_unowned"), 2);
+  finish_like_receiver(node, {4, true, true, unverified});
+  EXPECT_EQ(records("graph_unowned").back()["errors"], nlohmann::json::array({unverified}));
+  EXPECT_EQ(records("graph_unowned").back()["status"], "incomplete");
 }
 
 TEST_F(CaptureCompletionTest, GraphRequestPreservesLaunchFailureAfterSuccessfulDrain) {
@@ -339,11 +393,13 @@ TEST_F(CaptureCompletionTest, GraphRequestPreservesLaunchFailureAfterSuccessfulD
 
 TEST(CaptureCompletionQueueTest, AGraphLaunchCompletesOnlyTheLaunchesItTook) {
   CaptureCompletionQueue queue;
-  queue.register_graph_launch(3);
-  queue.register_graph_launch(9);
+  queue.begin_graph_launch(11, 5, /*exec=*/42);
+  queue.register_graph_launch(3, 11, 5);
+  queue.register_graph_launch(9, 11, 5);
   const auto first_graph = queue.take_graph_launches();
   // A second cuGraphLaunch registers its kernels before the first one's drain.
-  queue.register_graph_launch(17);
+  queue.begin_graph_launch(11, 5, /*exec=*/42);
+  queue.register_graph_launch(17, 11, 5);
   queue.request_graph_completion(first_graph, true, true, "");
   const auto ready = queue.take_at_chunk_boundary();
   ASSERT_EQ(ready.size(), 2);
@@ -354,6 +410,154 @@ TEST(CaptureCompletionQueueTest, AGraphLaunchCompletesOnlyTheLaunchesItTook) {
   const auto next = queue.take_at_chunk_boundary();
   ASSERT_EQ(next.size(), 1);
   EXPECT_EQ(next[0].launch_id, 17);
+}
+
+TEST(GraphNodeTagsTest, ARecordReachesTheNodesLatestLaunchBeforeItsChunk) {
+  GraphNodeTags tags;
+  const uint64_t before = tags.epoch();
+  // Node 0xa's first launch (id 3) carries its own id.
+  EXPECT_TRUE(tags.launched(0xa, 3).empty());
+  const uint64_t first = tags.epoch();
+  EXPECT_EQ(tags.reroute(3, first), std::nullopt);
+  tags.executed(3);
+  // Its next launch (id 7) still carries id 3: records copied after 7 was
+  // registered are 7's; records copied before are 3's own.
+  EXPECT_TRUE(tags.launched(0xa, 7).empty());
+  const uint64_t second = tags.epoch();
+  EXPECT_EQ(tags.reroute(3, second), std::optional<uint64_t>(7));
+  EXPECT_EQ(tags.reroute(3, first), std::nullopt);
+  EXPECT_EQ(tags.reroute(3, before), std::nullopt);
+  // Another node and an unknown id never take each other's records.
+  EXPECT_TRUE(tags.launched(0xb, 11).empty());
+  EXPECT_EQ(tags.reroute(11, tags.epoch()), std::nullopt);
+  EXPECT_EQ(tags.reroute(5, tags.epoch()), std::nullopt);
+  EXPECT_EQ(tags.reroute(3, tags.epoch()), std::optional<uint64_t>(7));
+}
+
+TEST(GraphNodeTagsTest, ALaunchOfANodeStillExecutingOverlapsTheNext) {
+  GraphNodeTags tags;
+  EXPECT_TRUE(tags.launched(0xa, 3).empty());
+  EXPECT_EQ(tags.launched(0xa, 7), (std::vector<uint64_t>{3}));
+  tags.executed(3);
+  tags.executed(7);
+  EXPECT_TRUE(tags.launched(0xa, 9).empty());
+}
+
+TEST(GraphNodeTagsTest, FirstTagAndPendingDrainSurviveAMillionOtherLaunches) {
+  GraphNodeTags tags;
+  tags.launched(0xa, 0, 42);
+  constexpr uint64_t replays = 1u << 20;
+  for (uint64_t id = 1; id <= replays; ++id) {
+    tags.launched(0xb, id, 42);
+    tags.executed(id);
+    tags.retire(id);
+  }
+  tags.executed(0);
+  tags.retire(0);
+  EXPECT_TRUE(tags.launched(0xa, replays + 1, 42).empty());
+  EXPECT_TRUE(tags.launched(0xb, replays + 2, 42).empty());
+  EXPECT_EQ(tags.reroute(0, tags.epoch()), replays + 1);
+  EXPECT_EQ(tags.reroute(1, tags.epoch()), replays + 2);
+}
+
+TEST(GraphNodeTagsTest, QueuedReplaysCannotDisplaceTheWriterOfACopiedChunk) {
+  GraphNodeTags tags;
+  tags.launched(0xa, 3, 42);
+  tags.executed(3);
+  tags.retire(3);
+  tags.launched(0xa, 7, 42);
+  const auto copied = tags.epoch();
+  std::vector<uint64_t> overlapping{7};
+  for (uint64_t id = 8; id <= 24; ++id) {
+    EXPECT_EQ(tags.launched(0xa, id, 42), overlapping);
+    overlapping.push_back(id);
+  }
+  for (const auto id : overlapping) tags.executed(id);
+  EXPECT_EQ(tags.reroute(3, copied), 7);
+  EXPECT_EQ(tags.reroute(3, tags.epoch()), 24);
+  for (const auto id : overlapping) tags.retire(id);
+  EXPECT_EQ(tags.reroute(3, tags.epoch()), std::nullopt);
+  EXPECT_TRUE(tags.launched(0xa, 25, 42).empty());
+  EXPECT_EQ(tags.reroute(3, tags.epoch()), 25);
+}
+
+TEST(GraphNodeTagsTest, ReusedHandlesDoNotStealADestroyedExecsPendingRecords) {
+  GraphNodeTags tags;
+  tags.launched(0xa, 3, 42);
+  tags.executed(3);
+  tags.retire(3);
+  tags.launched(0xa, 7, 42);
+  tags.destroyed(42);
+  EXPECT_TRUE(tags.launched(0xa, 9, 42).empty());
+  EXPECT_EQ(tags.reroute(3, tags.epoch()), 7);
+  EXPECT_EQ(tags.reroute(9, tags.epoch()), std::nullopt);
+  tags.executed(7);
+  tags.retire(7);
+  EXPECT_EQ(tags.launched(0xa, 11, 42), (std::vector<uint64_t>{9}));
+  EXPECT_EQ(tags.reroute(3, tags.epoch()), std::nullopt);
+  EXPECT_EQ(tags.reroute(9, tags.epoch()), 11);
+}
+
+TEST(GraphNodeTagsTest, DestroyOnlyReleasesTheNamedExec) {
+  GraphNodeTags tags;
+  tags.launched(0xa, 3, 42);
+  EXPECT_TRUE(tags.launched(0xa, 7, 43).empty());
+  tags.executed(3);
+  tags.retire(3);
+  tags.executed(7);
+  tags.retire(7);
+  tags.destroyed(42);
+  tags.launched(0xa, 9, 43);
+  EXPECT_EQ(tags.reroute(3, tags.epoch()), std::nullopt);
+  EXPECT_EQ(tags.reroute(7, tags.epoch()), 9);
+}
+
+TEST(GraphNodeTagsTest, UnownedTagSurvivesUntilTheNodeGetsAnOwner) {
+  GraphNodeTags tags;
+  tags.launched(0xa, 3);
+  tags.executed(3);
+  tags.retire(3);
+  tags.launched(0xa, 7, 42);
+  EXPECT_EQ(tags.reroute(3, tags.epoch()), 7);
+  tags.executed(7);
+  tags.retire(7);
+  tags.destroyed(42);
+  tags.launched(0xa, 9, 43);
+  EXPECT_EQ(tags.reroute(3, tags.epoch()), std::nullopt);
+}
+
+TEST(GraphNodeTagsTest, ReceiveSamplesAfterPublicationAndBeforeAcknowledgement) {
+  GraphNodeTags tags;
+  tags.launched(0xa, 3, 42);
+  tags.executed(3);
+  tags.retire(3);
+
+  // Model ChannelHost: a partial read leaves the same round published.
+  // Register a replay just before the poll and another at the final ACK.
+  struct Channel {
+    GraphNodeTags& tags;
+    uint32_t offset = 0;
+
+    uint32_t recv(char* out, uint32_t capacity) {
+      if (offset == 8) return 0;
+      if (offset == 0) tags.launched(0xa, 7, 42);
+      uint32_t copied = 0;
+      while (copied < capacity && offset < 8) out[copied++] = "abcdefgh"[offset++];
+      if (offset == 8) {
+        tags.executed(7);
+        tags.launched(0xa, 9, 42);
+      }
+      return copied;
+    }
+  } channel{tags};
+
+  char buffer[8]{};
+  const auto [bytes, epoch] = tags.receive(channel, buffer, sizeof(buffer));
+  ASSERT_EQ(bytes, sizeof(buffer));
+  EXPECT_EQ(std::string(buffer, bytes), "abcdefgh");
+  EXPECT_EQ(tags.reroute(3, epoch), 7);
+  EXPECT_EQ(tags.reroute(3, tags.epoch()), 9);
+  EXPECT_EQ(tags.receive(channel, buffer, sizeof(buffer)).first, 0);
 }
 
 TEST(CaptureCompletionQueueTest, ReceiverWaitNeedsABoundaryAfterTheWaitBegins) {

@@ -2104,19 +2104,28 @@ static void leave_kernel_launch(CUcontext ctx, CTXstate* ctx_state, std::optiona
 // taken at its exit, on the launching thread, and handed to its drain: with
 // non-blocking launches a later cuGraphLaunch can run before this drain does.
 struct GraphLaunchExit {
-  std::vector<uint64_t> launch_ids;
+  CaptureCompletionQueue::GraphLaunches launches;
   std::optional<cutracer::RuntimeGraphTracker::Exit> runtime;
 };
+
+// The graph launch's kernel nodes are over: a later launch of the same node
+// no longer overlaps them (GraphNodeTags).
+static void graph_launch_executed(CTXstate* ctx_state, const GraphLaunchExit& exit) {
+  for (const auto* launches : {&exit.launches.owned, &exit.launches.unowned}) {
+    for (const auto id : *launches) ctx_state->graph_node_tags.executed(id);
+  }
+}
 
 static bool finish_graph_launch(CUcontext ctx, CTXstate* ctx_state, const GraphLaunchExit& exit, cudaEvent_t launch_end,
                                 bool launch_succeeded) {
   const auto completion = drain_after_event(ctx, ctx_state, launch_end, launch_succeeded);
+  graph_launch_executed(ctx_state, exit);
   const bool kernel_completed = completion.kernel_completed;
   const bool channel_drained = completion.channel_drained;
   const std::string error = kernel_completed && channel_drained ? "" : "cuda_graph_launch_or_flush_failed";
   complete_runtime_graph(ctx, ctx_state, exit.runtime, kernel_completed, channel_drained);
   if (!runtime_plan_requested.load())
-    ctx_state->capture_completions.request_graph_completion(exit.launch_ids, kernel_completed, channel_drained, error);
+    ctx_state->capture_completions.request_graph_completion(exit.launches, kernel_completed, channel_drained, error);
   if (!error.empty()) {
     loprintf("ERROR: incomplete graph capture: kernel_completed=%d channel_drained=%d\n", kernel_completed,
              channel_drained);
@@ -2128,13 +2137,14 @@ static void leave_graph_launch(CUcontext ctx, CTXstate* ctx_state, CUstream stre
   const GraphLaunchExit exit{ctx_state->capture_completions.take_graph_launches(),
                              take_runtime_graph(ctx, stream, api, true)};
   // No instrumented node and no runtime identity frame: nothing to drain.
-  if (nonblocking_launches && exit.launch_ids.empty() && !exit.runtime) return;
+  if (nonblocking_launches && exit.launches.empty() && !exit.runtime) return;
   const cudaEvent_t launch_end = record_launch_end(stream, api);
   const auto drain = [=] { return finish_graph_launch(ctx, ctx_state, exit, launch_end, launch_succeeded); };
   const auto fail = [=] {
+    graph_launch_executed(ctx_state, exit);
     complete_runtime_graph(ctx, ctx_state, exit.runtime, false, false);
     if (!runtime_plan_requested.load())
-      ctx_state->capture_completions.request_graph_completion(exit.launch_ids, false, false, "launch_drain_failed");
+      ctx_state->capture_completions.request_graph_completion(exit.launches, false, false, "launch_drain_failed");
   };
   if (nonblocking_launches) {
     queue_nonblocking_drain(ctx_state, drain, fail);
@@ -2310,6 +2320,12 @@ void nvbit_at_cuda_event(CUcontext ctx, int is_exit, nvbit_api_cuda_t cbid, cons
         enter_kernel_launch(ctx, func, captured_launch, cbid, (void*)p->nodeParams, false, true);
       }
     } break;
+    case API_CUDA_cuGraphExecDestroy: {
+      if (is_exit && ctx_state && pStatus && *pStatus == CUDA_SUCCESS) {
+        const auto exec = static_cast<cuGraphExecDestroy_params*>(params)->hGraphExec;
+        ctx_state->graph_node_tags.destroyed(reinterpret_cast<uint64_t>(exec));
+      }
+    } break;
     case API_CUDA_cuGraphLaunch:
     case API_CUDA_cuGraphLaunch_ptsz: {
       // if we are exiting a cuda graph launch:
@@ -2319,6 +2335,12 @@ void nvbit_at_cuda_event(CUcontext ctx, int is_exit, nvbit_api_cuda_t cbid, cons
                                                              : static_cast<cuGraphLaunch_ptsz_params*>(params)->hStream;
       if (!is_exit) {
         launch_callback.enter({ctx, cbid, std::nullopt, true});
+        // The kernel nodes NVBit reports from this thread and stream until the
+        // exit are this graph launch's (the entry holds cuda_event_mutex).
+        const auto exec = cbid == API_CUDA_cuGraphLaunch ? static_cast<cuGraphLaunch_params*>(params)->hGraph
+                                                         : static_cast<cuGraphLaunch_ptsz_params*>(params)->hGraphExec;
+        ctx_state->capture_completions.begin_graph_launch(host_thread_id(), runtime_stream_key(stream),
+                                                          reinterpret_cast<uint64_t>(exec));
         if (runtime_identity.active()) {
           try {
             runtime_graph_tracker.begin(reinterpret_cast<uint64_t>(ctx), runtime_stream_key(stream), cbid);
@@ -2641,8 +2663,20 @@ void nvbit_at_graph_node_launch(CUcontext ctx, CUfunction func, CUstream stream,
       if (runtime_plan_requested.load()) {
         writer.write_metadata(plan_applied);
       } else {
-        writer.mark_capture_error("graph_launch_completion_unverified");
-        ctx_state->capture_completions.register_graph_launch(kernel_launch_id);
+        // Completed with the cuGraphLaunch that owns it, or else unverified
+        // (CaptureCompletionQueue::register_graph_launch).
+        const auto exec = ctx_state->capture_completions.register_graph_launch(kernel_launch_id, host_thread_id(),
+                                                                               runtime_stream_key(stream));
+        // A node's launches carry one id (GraphNodeTags): launches of a node
+        // in flight together cannot tell their records apart.
+        const auto overlapping = ctx_state->graph_node_tags.launched(launch_handle, kernel_launch_id, exec);
+        for (const auto other : overlapping) {
+          const auto other_writer = ctx_state->trace_writers.find(other);
+          if (other_writer != ctx_state->trace_writers.end() && other_writer->second) {
+            other_writer->second->mark_capture_error("graph_node_launches_overlap");
+          }
+        }
+        if (!overlapping.empty()) writer.mark_capture_error("graph_node_launches_overlap");
       }
     }
 

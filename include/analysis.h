@@ -213,6 +213,7 @@ struct CTXstate {
   // parent thread should wait until the state becomes FINISHED to clean up.
   std::atomic<RecvThreadState> recv_thread_done{RecvThreadState::INIT};
   CaptureCompletionQueue capture_completions;
+  GraphNodeTags graph_node_tags;
   // Waits for launches to finish, flushes the channel and posts their capture
   // completions off the launching thread. Its flush stream is private, so a
   // flush never queues behind or ahead of application work.
