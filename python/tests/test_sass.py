@@ -6,6 +6,7 @@ Unit tests for cutracer.query.sass module.
 Tests SASS extraction from cubin files using nvdisasm.
 """
 
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -93,7 +94,6 @@ class TestDumpSass(unittest.TestCase):
     @patch("cutracer.query.sass.subprocess.run")
     def test_nvdisasm_timeout_returns_none(self, mock_run: MagicMock) -> None:
         """nvdisasm timeout returns None."""
-        import subprocess
 
         mock_run.side_effect = subprocess.TimeoutExpired(cmd="nvdisasm", timeout=60)
         with tempfile.NamedTemporaryFile(suffix=".cubin") as f:

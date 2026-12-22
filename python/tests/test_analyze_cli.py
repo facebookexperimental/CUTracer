@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import zstandard as zstd
 from click.testing import CliRunner
 from cutracer.cli import main
 from cutracer.shared_vars import is_fbcode
@@ -483,7 +484,6 @@ class AnalyzeIntegrationTest(unittest.TestCase):
 
     def test_warp_summary_from_zst_file(self):
         """Test warp-summary from Zstd compressed file."""
-        import zstandard as zstd
 
         # Create compressed test file
         trace_file = Path(self.temp_dir) / "trace.ndjson.zst"

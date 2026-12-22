@@ -27,6 +27,7 @@ from typing import Any
 from unittest import mock
 
 from click.testing import CliRunner
+from cutracer.cli import main
 from cutracer.oracle.cli import loaded_oracle, oracle_command
 
 NODE = "tests/test_x.py::test_y"
@@ -1314,6 +1315,4 @@ class OracleCliTest(unittest.TestCase):
         self.assertEqual(invoked.exit_code, 2, invoked.output)
 
     def test_registered_in_main_cli(self) -> None:
-        from cutracer.cli import main
-
         self.assertIn("oracle", main.commands)
