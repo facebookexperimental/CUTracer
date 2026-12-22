@@ -149,7 +149,9 @@ class GraphNodeTags {
     auto& writers = writers_[tag];
     std::vector<uint64_t> earlier;
     for (const auto& [epoch, writer] : writers) {
-      if (writer.executing) earlier.push_back(writer.id);
+      if (writer.executing) {
+        earlier.push_back(writer.id);
+      }
     }
     auto it = writers.emplace(++epoch_, Writer{launch_id, true}).first;
     launches_.emplace(launch_id, Launch{tag, it});
@@ -159,8 +161,12 @@ class GraphNodeTags {
   void destroyed(uint64_t exec) {
     std::lock_guard<std::mutex> lock(mutex_);
     const auto it = nodes_by_exec_.find(exec);
-    if (it == nodes_by_exec_.end()) return;
-    for (const auto node : it->second) nodes_.erase({node, exec});
+    if (it == nodes_by_exec_.end()) {
+      return;
+    }
+    for (const auto node : it->second) {
+      nodes_.erase({node, exec});
+    }
     nodes_by_exec_.erase(it);
   }
 
@@ -168,17 +174,23 @@ class GraphNodeTags {
   void executed(uint64_t launch_id) {
     std::lock_guard<std::mutex> lock(mutex_);
     const auto it = launches_.find(launch_id);
-    if (it != launches_.end()) it->second.writer->second.executing = false;
+    if (it != launches_.end()) {
+      it->second.writer->second.executing = false;
+    }
   }
 
   // Only the receiver retires a writer, between chunks.
   void retire(uint64_t launch_id) {
     std::lock_guard<std::mutex> lock(mutex_);
     const auto it = launches_.find(launch_id);
-    if (it == launches_.end()) return;
+    if (it == launches_.end()) {
+      return;
+    }
     auto writers = writers_.find(it->second.tag);
     writers->second.erase(it->second.writer);
-    if (writers->second.empty()) writers_.erase(writers);
+    if (writers->second.empty()) {
+      writers_.erase(writers);
+    }
     launches_.erase(it);
   }
 
@@ -193,7 +205,9 @@ class GraphNodeTags {
   // second read. Neither receive runs under a lock.
   template <typename Channel>
   std::pair<uint32_t, uint64_t> receive(Channel& channel, char* buffer, uint32_t capacity) const {
-    if (!channel.recv(buffer, 1)) return {0, 0};
+    if (!channel.recv(buffer, 1)) {
+      return {0, 0};
+    }
     const auto chunk_epoch = epoch();
     return {1 + channel.recv(buffer + 1, capacity - 1), chunk_epoch};
   }
@@ -201,12 +215,18 @@ class GraphNodeTags {
   std::optional<uint64_t> reroute(uint64_t tag, uint64_t epoch) const {
     std::lock_guard<std::mutex> lock(mutex_);
     const auto it = writers_.find(tag);
-    if (it == writers_.end()) return std::nullopt;
+    if (it == writers_.end()) {
+      return std::nullopt;
+    }
     const auto& writers = it->second;
     auto next = writers.upper_bound(epoch);
-    if (next == writers.begin()) return std::nullopt;
+    if (next == writers.begin()) {
+      return std::nullopt;
+    }
     const auto id = (--next)->second.id;
-    if (id == tag) return std::nullopt;
+    if (id == tag) {
+      return std::nullopt;
+    }
     return id;
   }
 
@@ -229,7 +249,9 @@ class GraphNodeTags {
   };
 
   uint64_t node_tag(uint64_t node, uint64_t launch_id, std::optional<uint64_t> exec) {
-    if (!exec) return unowned_tag(node, launch_id);
+    if (!exec) {
+      return unowned_tag(node, launch_id);
+    }
     auto [it, inserted] = nodes_.try_emplace(std::make_pair(node, *exec), launch_id);
     if (inserted) {
       nodes_by_exec_[*exec].push_back(node);
@@ -247,7 +269,9 @@ class GraphNodeTags {
   // their tag. Bound only handles with no observable exec lifetime.
   uint64_t unowned_tag(uint64_t node, uint64_t launch_id) {
     const auto known = nodes_.lower_bound({node, 0});
-    if (known != nodes_.end() && known->first.first == node) return known->second;
+    if (known != nodes_.end() && known->first.first == node) {
+      return known->second;
+    }
     auto [it, inserted] = unowned_.try_emplace(node, UnownedTag{launch_id, order_.end()});
     if (inserted) {
       it->second.position = order_.insert(order_.end(), node);

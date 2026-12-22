@@ -136,7 +136,9 @@ class ScopedCudaLaunchCallback {
     auto launch = std::move(*entry);
     pending_launches_.erase(std::next(entry).base());
     release_entry_lock_ = launch.retained_lock;
-    if (in_order && succeeded && launch.on_success) launch.on_success();
+    if (in_order && succeeded && launch.on_success) {
+      launch.on_success();
+    }
     return {std::move(launch), in_order};
   }
 

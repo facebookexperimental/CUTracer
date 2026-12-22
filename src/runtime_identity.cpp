@@ -703,7 +703,9 @@ RuntimeIdentityLedger::MemoryTeardown RuntimeIdentityLedger::take_memory_call(co
     throw std::logic_error("Mismatched memory teardown return");
   }
   stack.pop_back();
-  if (stack.empty()) memory_calls_.erase(it);
+  if (stack.empty()) {
+    memory_calls_.erase(it);
+  }
   return call;
 }
 
@@ -723,7 +725,9 @@ Json RuntimeIdentityLedger::memory_teardown(const std::string& type, uint64_t va
     call = take_memory_call(type, value, size);
   } else if (release) {
     const auto it = memory_handles_.find(value);
-    if (it != memory_handles_.end()) call.object = it->second;
+    if (it != memory_handles_.end()) {
+      call.object = it->second;
+    }
   } else if (size) {
     const auto [first, last] = overlapping_mappings(value, size);
     for (auto it = first; it != last; ++it) {
@@ -740,7 +744,9 @@ Json RuntimeIdentityLedger::memory_teardown(const std::string& type, uint64_t va
       memory_calls_[host_thread_key()].push_back(std::move(call));
       return nullptr;
     }
-    if (result != "CUDA_SUCCESS") return nullptr;
+    if (result != "CUDA_SUCCESS") {
+      return nullptr;
+    }
     const auto it = memory_handles_.find(value);
     if (call.object && it != memory_handles_.end() && it->second.key == call.object->key) {
       memory_handles_.erase(it);
@@ -757,14 +763,22 @@ Json RuntimeIdentityLedger::memory_teardown(const std::string& type, uint64_t va
     keys.push_back(key);
     if (result == "CUDA_SUCCESS") {
       const auto it = memory_mappings_.find(base);
-      if (it != memory_mappings_.end() && it->second.key == key) memory_mappings_.erase(it);
+      if (it != memory_mappings_.end() && it->second.key == key) {
+        memory_mappings_.erase(it);
+      }
     }
   }
-  if (entry) memory_calls_[host_thread_key()].push_back(std::move(call));
+  if (entry) {
+    memory_calls_[host_thread_key()].push_back(std::move(call));
+  }
   Json data = {{"va", value}, {"size", size}, {"phase", entry ? "call" : "return"}, {"mappings", std::move(keys)}};
-  if (!entry) data["result"] = result;
+  if (!entry) {
+    data["result"] = result;
+  }
   const bool async = type == "memory_free_async";
-  if (async) data["stream_ordered"] = true;
+  if (async) {
+    data["stream_ordered"] = true;
+  }
   emit(async ? "memory_free" : type, data);
   return data;
 }

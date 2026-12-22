@@ -17,10 +17,14 @@ namespace cutracer {
 // memory operations, stream-ordered allocation, prefetches): a consumer that
 // does not model them must not treat launches on either side as unordered.
 inline const char* stream_order_call(const char* api) {
-  if (api == nullptr) return nullptr;
+  if (api == nullptr) {
+    return nullptr;
+  }
   const std::string_view name(api);
   const auto is = [&name](std::string_view base) {
-    if (name.substr(0, base.size()) != base) return false;
+    if (name.substr(0, base.size()) != base) {
+      return false;
+    }
     const auto rest = name.substr(base.size());
     return rest.empty() || rest[0] == '_';
   };
@@ -55,7 +59,9 @@ inline const char* stream_order_call(const char* api) {
       {"cuGraphLaunch", "graph_launch"},
   };
   for (const auto& entry : exact) {
-    if (is(entry.api)) return entry.call;
+    if (is(entry.api)) {
+      return entry.call;
+    }
   }
   static constexpr const char* other[] = {
       "cuMemcpy",
@@ -73,7 +79,9 @@ inline const char* stream_order_call(const char* api) {
       "cuLaunchCooperativeKernelMultiDevice",
   };
   for (const auto* prefix : other) {
-    if (starts(prefix)) return "other";
+    if (starts(prefix)) {
+      return "other";
+    }
   }
   return nullptr;
 }

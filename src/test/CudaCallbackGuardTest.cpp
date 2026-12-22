@@ -61,7 +61,9 @@ struct FakeCaptureMode {
 
   std::function<bool(int&)> exchange() {
     return [this](int& value) {
-      if (fail) return false;
+      if (fail) {
+        return false;
+      }
       swaps.push_back(value);
       std::swap(mode, value);
       return true;

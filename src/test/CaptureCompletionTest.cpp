@@ -319,7 +319,9 @@ TEST_F(CaptureCompletionTest, InterleavedLaunchesKeepTheirOwnWriters) {
 
 // The receiver's handling of one request (finish_requested_captures).
 void finish_like_receiver(TraceWriter& writer, const CaptureCompletionRequest& request) {
-  if (!request.error.empty()) writer.mark_capture_error(request.error);
+  if (!request.error.empty()) {
+    writer.mark_capture_error(request.error);
+  }
   writer.finish(request.launch_id, request.kernel_completed, request.channel_drained);
 }
 
@@ -369,7 +371,9 @@ TEST_F(CaptureCompletionTest, AGraphNodeNoGraphLaunchOwnsStaysUnverified) {
   EXPECT_EQ(queue.register_graph_launch(6, 11, 7), std::nullopt);  // another stream
   queue.request_graph_completion(true, true, "");
   std::map<uint64_t, std::string> errors;
-  for (const auto& request : queue.take_at_chunk_boundary()) errors[request.launch_id] = request.error;
+  for (const auto& request : queue.take_at_chunk_boundary()) {
+    errors[request.launch_id] = request.error;
+  }
   const std::string unverified = CaptureCompletionQueue::kGraphCompletionUnverified;
   const std::map<uint64_t, std::string> expected = {{2, unverified}, {3, ""}, {4, unverified}, {6, unverified}};
   EXPECT_EQ(errors, expected);
@@ -473,10 +477,14 @@ TEST(GraphNodeTagsTest, QueuedReplaysCannotDisplaceTheWriterOfACopiedChunk) {
     EXPECT_EQ(tags.launched(0xa, id, 42), overlapping);
     overlapping.push_back(id);
   }
-  for (const auto id : overlapping) tags.executed(id);
+  for (const auto id : overlapping) {
+    tags.executed(id);
+  }
   EXPECT_EQ(tags.reroute(3, copied), 7);
   EXPECT_EQ(tags.reroute(3, tags.epoch()), 24);
-  for (const auto id : overlapping) tags.retire(id);
+  for (const auto id : overlapping) {
+    tags.retire(id);
+  }
   EXPECT_EQ(tags.reroute(3, tags.epoch()), std::nullopt);
   EXPECT_TRUE(tags.launched(0xa, 25, 42).empty());
   EXPECT_EQ(tags.reroute(3, tags.epoch()), 25);
@@ -540,10 +548,16 @@ TEST(GraphNodeTagsTest, ReceiveSamplesAfterPublicationAndBeforeAcknowledgement) 
     uint32_t offset = 0;
 
     uint32_t recv(char* out, uint32_t capacity) {
-      if (offset == 8) return 0;
-      if (offset == 0) tags.launched(0xa, 7, 42);
+      if (offset == 8) {
+        return 0;
+      }
+      if (offset == 0) {
+        tags.launched(0xa, 7, 42);
+      }
       uint32_t copied = 0;
-      while (copied < capacity && offset < 8) out[copied++] = "abcdefgh"[offset++];
+      while (copied < capacity && offset < 8) {
+        out[copied++] = "abcdefgh"[offset++];
+      }
       if (offset == 8) {
         tags.executed(7);
         tags.launched(0xa, 9, 42);
