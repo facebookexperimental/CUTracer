@@ -25,11 +25,11 @@
   target-rank slots so lane indices remain stable.
 
 ## mem_value_trace (heaviest) 💾
-- Emits: 32-lane memory addresses **and** values (up to 128-bit per lane)
-- Additional fields: memory space (`GLOBAL`=1, `SHARED`=4, `LOCAL`=5), load/store indicator, access size in bytes
+- Emits: 32-lane memory addresses **and** values (up to 256 bits per active lane)
+- Additional fields: memory space (`GLOBAL`=3, `SHARED`=4, `LOCAL`=1), load/store indicator, access size in bytes
 - Use for: detailed data flow analysis, value-level tracing
 - Instrument via: `CUTRACER_INSTRUMENT=mem_value_trace`
-- Record size: ~820 bytes per record
+- Record size: eight words of channel storage per lane; the trace serializes only the words covered by the access.
 - Captured at `IPOINT_AFTER` by default, so loaded values are visible; `CUTRACER_INSTRUMENT_IPOINT` can move the hook, and each record's `ipoint` says where it ran
 - ⚠️ `mem_value_trace` already includes address information; usually no need to enable both `mem_addr_trace` and `mem_value_trace`
 
@@ -38,7 +38,7 @@
 - Never reads memory again, so a record holds what the instruction itself returned; an atomic's record holds the old value it read. Weak loads, stores and reductions get no record
 - Use for: naming the write a flag or counter read observed (release/acquire hand-offs) without paying for `mem_value_trace` on every memory instruction; pair it with `mem_addr_trace` and `reg_trace`, whose records before the instruction carry its address and operands
 - Instrument via: `CUTRACER_INSTRUMENT=reg_trace,mem_addr_trace,load_value_trace`
-- Always captured at `IPOINT_AFTER` (its entry in `CUTRACER_INSTRUMENT_IPOINT` is ignored); binary channel record size: 312 bytes (`mem_value_trace`: 840)
+- Always captured at `IPOINT_AFTER` (its entry in `CUTRACER_INSTRUMENT_IPOINT` is ignored); binary channel record size: 312 bytes (`mem_value_trace`: 1,352)
 - The kernel metadata's `capture_config.load_value_opcodes` lists the instructions of the launch root it records
 
 ## tma_trace (medium) 📦

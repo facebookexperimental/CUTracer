@@ -52,6 +52,52 @@ TEST(MemoryOperand, ZeroIsNotARegisterTuple) {
   }
 }
 
+TEST(MemoryOperand, GlobalWidthUsesOnlyTheExactOpcodeModifier) {
+  using cutracer::memory_access_size;
+  EXPECT_EQ(32, memory_access_size("LDG.E.ENL2.256", 4));
+  EXPECT_EQ(32, memory_access_size("STG.E.ENL2.256", 4));
+  EXPECT_EQ(32, memory_access_size("LDG.E.256.STRONG.GPU", 32));
+  EXPECT_EQ(4, memory_access_size("LDG.E.256B", 4));
+  EXPECT_EQ(4, memory_access_size("LDGSTS.E.256", 4));
+  EXPECT_EQ(16, memory_access_size("STG.E.128", 16));
+  EXPECT_EQ(2, memory_access_size("LDG.E.U16", 2));
+  EXPECT_EQ(4, memory_access_size("", 4));
+  EXPECT_FALSE(is_load_value_instruction("LDG.E.256.STRONG.GPU R24, R4, [R2] ;", 24,
+                                         memory_access_size("LDG.E.256.STRONG.GPU", 4)));
+}
+
+TEST(MemoryOperand, RejectUnsupportedWideLayouts) {
+  using cutracer::valid_wide_operands;
+  EXPECT_TRUE(valid_wide_operands(2, 24, 4, true));
+  EXPECT_TRUE(valid_wide_operands(2, kZeroRegister, 8, false));
+  EXPECT_FALSE(valid_wide_operands(2, kZeroRegister, 8, true));
+  EXPECT_FALSE(valid_wide_operands(0, -1, -1, false));
+  EXPECT_FALSE(valid_wide_operands(1, 4, -1, false));
+  EXPECT_FALSE(valid_wide_operands(3, 4, 24, true));
+  EXPECT_FALSE(valid_wide_operands(2, 4, 254, false));
+  EXPECT_FALSE(valid_wide_operands(2, 4, 6, false));
+  EXPECT_FALSE(valid_wide_operands(2, 4, 4, true));
+  EXPECT_TRUE(valid_wide_operands(2, 4, 4, false));
+  EXPECT_FALSE(valid_wide_operands(2, -1, 8, true));
+}
+
+TEST(MemoryOperand, IndependentVectorGroupsInAddressOrder) {
+  using cutracer::memory_value_register;
+  // LDG R24, R4, [R2] and STG [R2], R4, R24 transfer the same eight words.
+  const int expected[] = {4, 5, 6, 7, 24, 25, 26, 27};
+  for (int i = 0; i < 8; ++i) {
+    EXPECT_EQ(expected[i], memory_value_register(24, 4, true, i));
+    EXPECT_EQ(expected[i], memory_value_register(4, 24, false, i));
+    EXPECT_EQ(kZeroRegister, memory_value_register(kZeroRegister, kZeroRegister, false, i));
+  }
+  EXPECT_EQ(kZeroRegister, memory_value_register(kZeroRegister, 24, false, 3));
+  EXPECT_EQ(24, memory_value_register(kZeroRegister, 24, false, 4));
+  EXPECT_EQ(32, memory_value_register(12, 32, true, 0));
+  EXPECT_EQ(kZeroRegister, memory_value_register(12, kZeroRegister, false, 7));
+  EXPECT_EQ(15, memory_value_register(12, kZeroRegister, false, 3));
+  EXPECT_EQ(6, memory_value_register(4, -1, true, 2));
+}
+
 TEST(LoadValueSelect, WordsPerLane) {
   EXPECT_EQ(load_value_words(1), 1);
   EXPECT_EQ(load_value_words(4), 1);

@@ -82,8 +82,12 @@ class TraceRecord(TypedDict, total=False):
     uregs: list[int]
     uregs_indices: list[int]
 
-    # mem_trace specific
+    # Memory address and value traces
     addrs: list[int]  # 32 memory addresses (one per thread in warp)
+    mem_space: int
+    is_load: bool
+    access_size: int  # Bytes per lane
+    values: list[list[int]]  # [lane][32-bit word], low word first
     static_memory_space: int
     cluster_shared_mask: str
     issuer_cluster_rank: int

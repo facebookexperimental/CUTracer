@@ -56,7 +56,7 @@ class VectorValuesTest(unittest.TestCase):
         self.assertEqual(len(event["values"]), 32)
         for lane, values in enumerate(event["values"]):
             if mask & (1 << lane):
-                first = 0x81204010 + (32 * warp + lane) * 4
+                first = 0x81204010 + (32 * warp + lane) * 8
                 words = size // 4
                 want = [0] * words if zero else list(range(first, first + words))
                 self.assertEqual(values, want, f"{sass} warp {warp} lane {lane}")
@@ -72,13 +72,15 @@ class VectorValuesTest(unittest.TestCase):
         self.assertEqual(end["dropped_records"], 0)
         self.assertFalse(end["errors"])
         self.assertEqual(meta["capture_config"]["instrumentation_errors"], 0)
-        width = 16
+        width = 32 if meta["sm_family"] >= 100 else 16
         expected = set()
         for warp in range(2):
             expected.add((warp, "load", width))
             expected.add((warp, "copy", width))
             expected.add((warp, "zero", 8))
             expected.add((warp, "zero", 16))
+            if width == 32:
+                expected.add((warp, "zero", 32))
         actual = [
             self._check_event(event, meta["instructions"][str(event["opcode_id"])])
             for event in events

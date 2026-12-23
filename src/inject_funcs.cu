@@ -243,7 +243,7 @@ __device__ __forceinline__ uint32_t loadSmemValue32(uint64_t smemAddr, int nbyte
  * @param pred Guard predicate value
  * @param opcode_id The opcode identifier for this instruction
  * @param addr Memory address accessed by this thread
- * @param access_size Access size in bytes (1, 2, 4, 8, 16)
+ * @param access_size Access size in bytes (1, 2, 4, 8, 16, 32)
  * @param mem_space Memory space type (InstrType::MemorySpace as an int)
  * @param is_load 1 for load operations, 0 for store operations
  * @param num_regs Number of register values following (variadic)
@@ -290,9 +290,9 @@ extern "C" __device__ __noinline__ void instrument_mem_value(int pred, int opcod
     mv.addrs[i] = __shfl_sync(active_mask, addr, i);
   }
 
-  // Initialize values array to zero
+  // Initialize every transmitted word, including unused ones in narrow records.
   for (int i = 0; i < 32; i++) {
-    for (int j = 0; j < 4; j++) {
+    for (int j = 0; j < mem_value_access_t::kMaxWords; j++) {
       mv.values[i][j] = 0;
     }
   }
@@ -323,8 +323,7 @@ extern "C" __device__ __noinline__ void instrument_mem_value(int pred, int opcod
       va_list vl;
       va_start(vl, trace_warp_mask);
 
-      int regs_to_process = num_regs;
-      if (regs_to_process > 4) regs_to_process = 4;
+      const int regs_to_process = min(num_regs, mem_value_access_t::kMaxWords);
 
       for (int r = 0; r < regs_to_process; r++) {
         uint32_t val = va_arg(vl, uint32_t);

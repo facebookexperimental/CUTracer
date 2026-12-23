@@ -219,10 +219,7 @@ void rj_load_value(JW& w, const TraceRecord& rec, const load_value_t* v) {
 }
 
 void rj_mem_value(JW& w, const TraceRecord& rec, const mem_value_access_t* m) {
-  int regs_needed = (m->access_size + 3) / 4;
-  if (regs_needed > 4) {
-    regs_needed = 4;
-  }
+  const int regs_needed = mem_value_access_t::word_count(m->access_size);
   w.StartObject();
   w.Key("access_size");
   w.Int(m->access_size);

@@ -9,10 +9,10 @@
  * terms. See LICENSE-BSD file in the root directory for NVIDIA's license terms.
  */
 
-#include <algorithm>
 #include <cstdlib>
 
 #include "analysis.h"
+#include "common.h"
 #include "env_config.h"
 #include "instrument.h"
 #include "instrument_metadata.h"
@@ -307,10 +307,39 @@ void instrument_cluster_warp_delay_injection(Instr* instr, uint32_t delay_ns, ui
  * @param ctx_state The context state containing channel information
  * @param mref_idx Memory reference index
  * @param mem_space Memory space type (obtained via instr->getMemorySpace() in cutracer.cu)
+ * @param access_size Corrected per-lane access size in bytes
  */
-void instrument_memory_value_trace(Instr* instr, int opcode_id, CTXstate* ctx_state, int mref_idx, int mem_space) {
-  bool is_load = instr->isLoad();
-  int access_size = instr->getSize();
+bool instrument_memory_value_trace(Instr* instr, int opcode_id, CTXstate* ctx_state, int mref_idx, int mem_space,
+                                   int access_size) {
+  const bool is_load = instr->isLoad();
+  int first = -1;
+  int second = -1;
+  int groups = 0;
+  if (mem_space != static_cast<int>(InstrType::MemorySpace::SHARED)) {
+    // Address registers are part of MREF, not data operands. A .256
+    // transfer has two register operands rather than one contiguous tuple.
+    for (int i = 0; i < instr->getNumOperands(); ++i) {
+      const auto* op = instr->getOperand(i);
+      if (op->type != InstrType::OperandType::REG) {
+        continue;
+      }
+      ++groups;
+      if (groups == 1) {
+        first = op->u.reg.num;
+        if (access_size != 32) {
+          break;
+        }
+      } else {
+        second = op->u.reg.num;
+      }
+    }
+  }
+  if (access_size > 16 && (access_size != 32 || !cutracer::is_global_256(instr->getOpcode()) ||
+                           !cutracer::valid_wide_operands(groups, first, second, is_load))) {
+    loprintf("ERROR: Unsupported memory value width or operands: %s\n", instr->getSass());
+    return false;
+  }
+  const int num_regs = first < 0 ? 0 : mem_value_access_t::word_count(access_size);
 
   // Default to IPOINT_AFTER for value capture (values available after load completes)
   nvbit_insert_call(instr, "instrument_mem_value",
@@ -329,19 +358,6 @@ void instrument_memory_value_trace(Instr* instr, int opcode_id, CTXstate* ctx_st
   // Is load operation (1=load, 0=store)
   nvbit_add_call_arg_const_val32(instr, is_load ? 1 : 0);
 
-  // The address is part of MREF. Shared memory is read directly on device.
-  int first = -1;
-  if (mem_space != static_cast<int>(InstrType::MemorySpace::SHARED)) {
-    for (int i = 0; i < instr->getNumOperands(); ++i) {
-      const auto* op = instr->getOperand(i);
-      if (op->type == InstrType::OperandType::REG) {
-        first = op->u.reg.num;
-        break;
-      }
-    }
-  }
-  const int num_regs = first < 0 ? 0 : std::min((access_size + 3) / 4, 4);
-
   // Number of register values to follow
   nvbit_add_call_arg_const_val32(instr, num_regs);
   // Pointer to channel_dev
@@ -357,11 +373,12 @@ void instrument_memory_value_trace(Instr* instr, int opcode_id, CTXstate* ctx_st
 
   // Add register values as variadic arguments
   for (int word = 0; word < num_regs; ++word) {
-    add_register_value(instr, cutracer::register_word(first, word));
+    add_register_value(instr, cutracer::memory_value_register(first, second, is_load, word));
   }
+  return true;
 }
 
-int load_value_destination(Instr* instr) {
+int load_value_destination(Instr* instr, int access_size) {
   int dest_reg = -1;
   // The destination is the first register operand before the memory
   // reference (an atomic's predicate output comes first).
@@ -376,7 +393,7 @@ int load_value_destination(Instr* instr) {
     }
   }
   const char* sass = instr->getSass();
-  if (sass == nullptr || !cutracer::is_load_value_instruction(sass, dest_reg, instr->getSize())) {
+  if (sass == nullptr || !cutracer::is_load_value_instruction(sass, dest_reg, access_size)) {
     return -1;
   }
   return dest_reg;

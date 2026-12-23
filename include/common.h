@@ -92,14 +92,16 @@ struct mem_addr_access_t {
 /**
  * @brief Memory access with value tracing structure.
  *
- * This structure captures both memory addresses AND values for detailed
- * data flow analysis. It is larger than mem_addr_access_t (~820 bytes vs
- * 456 bytes) due to the values array.
- *
- * Used when CUTRACER_INSTRUMENT=mem_value_trace is enabled.
- * Always captured at IPOINT_AFTER for consistent timing semantics.
+ * Addresses and values share one record. Only the low words corresponding to
+ * the access width are serialized, in increasing address order.
  */
 struct mem_value_access_t {
+  static constexpr int kMaxWords = 8;
+
+  static constexpr int word_count(int bytes) {
+    return bytes <= 0 ? 0 : (bytes >= 4 * kMaxWords ? kMaxWords : (bytes + 3) / 4);
+  }
+
   message_header_t header;  // type=MSG_TYPE_MEM_VALUE_ACCESS
   uint64_t kernel_launch_id;
   int cta_id_x;
@@ -108,12 +110,12 @@ struct mem_value_access_t {
   uint64_t pc;  // Instruction byte offset within the kernel (from Instr::getOffset())
   int warp_id;
   int opcode_id;
-  int mem_space;           // InstrType::MemorySpace as an int: LOCAL=1, GENERIC=2, GLOBAL=3, SHARED=4
-  int is_load;             // 1=load, 0=store
-  int access_size;         // Access size in bytes (1, 2, 4, 8, 16)
-  uint64_t addrs[32];      // Memory addresses for each lane
-  uint32_t values[32][4];  // Values: [lane][reg_idx], max 128-bit (4x32-bit) per lane
-  uint32_t active_mask;    // Warp-level active lane mask after predicate filtering; 0 is invalid at runtime.
+  int mem_space;                   // InstrType::MemorySpace as an int: LOCAL=1, GENERIC=2, GLOBAL=3, SHARED=4
+  int is_load;                     // 1=load, 0=store
+  int access_size;                 // Access size in bytes (1, 2, 4, 8, 16, 32)
+  uint64_t addrs[32];              // Memory addresses for each lane
+  uint32_t values[32][kMaxWords];  // [lane][word], up to 256 bits per lane
+  uint32_t active_mask;            // Warp-level active lane mask after predicate filtering; 0 is invalid at runtime.
 };
 
 /**

@@ -19,22 +19,33 @@ from tritonparse._json_compat import JSONDecodeError, loads
 from zstandard import ZstdError
 
 from .compression import detect_compression, open_trace_file
-from .instruction_table import instruction_entries, rz_store_word_indices
+from .instruction_table import instruction_entries, is_global_256, rz_store_word_indices
 from .schema_loader import SCHEMAS_BY_TYPE
 
 
 def _memory_value_error(
     record: Mapping[str, Any], entry: Mapping[str, Any]
 ) -> str | None:
-    """An older writer could read past RZ on a vector store."""
+    """Older writers could report the same truncated width in both places."""
     size = record["access_size"]
+    static_size = entry.get("mem", {}).get("size")
+    if (
+        size == 32
+        or static_size == 32
+        or is_global_256(entry.get("sass", ""))
+        or is_global_256(record.get("sass", ""))
+    ) and (size != 32 or static_size not in (None, 32)):
+        return (
+            f"opcode_id {record['opcode_id']}: expected 32-byte access_size and "
+            f"mem.size for a 256-bit access, got {size} and {static_size}"
+        )
     zero_words = ()
     if not record["is_load"] and "active_mask" in record:
         zero_words = rz_store_word_indices(
             entry.get("sass") or record.get("sass", ""), size
         )
-    if zero_words:
-        mask = int(record["active_mask"], 16)
+    if size == 32 or zero_words:
+        mask = int(record.get("active_mask", "0xffffffff"), 16)
         if not 0 < mask <= 0xFFFFFFFF:
             return "expected a nonzero 32-bit active_mask"
         count = size // 4

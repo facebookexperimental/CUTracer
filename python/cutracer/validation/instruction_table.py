@@ -4,14 +4,23 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any, Mapping
+
+_GLOBAL_256 = re.compile(r"^\s*(?:@!?U?P\w+\s+)?(?:LDG|STG)(?:\.\w+)*\.256(?=[.\s;]|$)")
+
+
+def is_global_256(sass: str) -> bool:
+    """Match a width modifier on the opcode, not an operand or LDGSTS."""
+    return _GLOBAL_256.match(sass) is not None
 
 
 def rz_store_word_indices(sass: str, size: int) -> tuple[int, ...]:
     """Words supplied by RZ, not by a register whose address contains RZ."""
-    if size not in (8, 16) or "RZ" not in sass:
+    if size not in (8, 16, 32) or "RZ" not in sass:
         return ()
-    # Only the source after the address can be the zero data operand.
+    # Match only the data operands after the final address bracket. A wide
+    # store can have a zero low half and a nonzero high half, or vice versa.
     opcode = sass.lstrip().split()
     if opcode and opcode[0].startswith("@"):
         opcode = opcode[1:]
@@ -20,9 +29,10 @@ def rz_store_word_indices(sass: str, size: int) -> tuple[int, ...]:
     _, sep, tail = sass.rpartition("]")
     if not sep or not tail.lstrip().startswith(","):
         return ()
-    if tail.lstrip()[1:].partition(";")[0].strip() != "RZ":
+    operands = tail.lstrip()[1:].partition(";")[0].split(",")
+    if len(operands) != (2 if size == 32 else 1):
         return ()
-    return tuple(range(size // 4))
+    return tuple(i for i in range(size // 4) if operands[i // 4].strip() == "RZ")
 
 
 def instruction_entries(metadata: Mapping[str, Any]) -> dict[str, Mapping[str, Any]]:

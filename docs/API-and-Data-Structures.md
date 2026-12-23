@@ -9,13 +9,13 @@ All message structs share a common `message_header_t` with a `type` field that i
   - Fields: `kernel_launch_id`, `cta_id_{x,y,z}`, `pc`, `warp_id`, `opcode_id`, `addrs[32]`.
   - ~300 bytes per record.
 - `mem_value_access_t` (type = `MSG_TYPE_MEM_VALUE_ACCESS`)
-  - Fields: `kernel_launch_id`, `cta_id_{x,y,z}`, `pc`, `warp_id`, `opcode_id`, `mem_space`, `is_load`, `access_size`, `addrs[32]`, `values[32][4]`.
-  - `mem_space`: GLOBAL=1, SHARED=4, LOCAL=5 (matches `InstrType::MemorySpace`).
+  - Fields: `kernel_launch_id`, `cta_id_{x,y,z}`, `pc`, `warp_id`, `opcode_id`, `mem_space`, `is_load`, `access_size`, `addrs[32]`, `values[32][8]`, `active_mask`.
+  - `mem_space`: GLOBAL=3, SHARED=4, LOCAL=1 (matches `InstrType::MemorySpace`).
   - `is_load`: 1=load, 0=store.
-  - `access_size`: bytes per lane (1, 2, 4, 8, or 16).
-  - `values`: max 128-bit per lane (4×32-bit). Only `ceil(access_size/4)` registers are meaningful.
-  - A store from `RZ` contributes zero for every word of its data operand. Ignore lanes outside `active_mask`; nonzero words in an active `RZ` store indicate a corrupt trace that needs recapture.
-  - 840 bytes per record. Captured at `IPOINT_AFTER` by default.
+  - `access_size`: bytes per lane (1, 2, 4, 8, 16, or 32).
+  - `values`: up to eight 32-bit words per lane in increasing memory address order. Only `ceil(access_size/4)` words are serialized. Ignore lanes outside `active_mask`.
+  - `LDG.E.ENL2.256` and `STG.E.ENL2.256` use two 128-bit register groups. A store from `RZ` contributes zero for every word of its group. Nonzero words in an active `RZ` group indicate a corrupt trace that needs recapture.
+  - 1,352 bytes per channel record, including narrow accesses. Captured at `IPOINT_AFTER` by default. Older traces that report four bytes for a `.256` access lack the remaining words and require recapture.
 - `opcode_only_t` (type = `MSG_TYPE_OPCODE_ONLY`)
   - Fields: `kernel_launch_id`, `cta_id_{x,y,z}`, `pc`, `warp_id`, `opcode_id`.
   - Lightweight; used for instruction histogram analysis.
@@ -109,7 +109,7 @@ Groups operand data for instrumentation functions:
 - `instrument_opcode_only(instr, opcode_id, ctx_state)`
 - `instrument_register_trace(instr, opcode_id, ctx_state, operands)`
 - `instrument_memory_addr_trace(instr, opcode_id, ctx_state, mref_idx)`
-- `instrument_memory_value_trace(instr, opcode_id, ctx_state, mref_idx, mem_space)`
+- `instrument_memory_value_trace(instr, opcode_id, ctx_state, mref_idx, mem_space, access_size)`
 - `instrument_tma_trace(instr, opcode_id, ctx_state, ctx)`
 - `instrument_delay_injection(instr, delay_ns)`
 - `shouldInjectDelay(instr, patterns)` → `bool` — checks SASS against `DELAY_INJECTION_PATTERNS`

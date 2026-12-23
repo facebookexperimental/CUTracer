@@ -593,7 +593,7 @@ static std::optional<cutracer::InstrMemInfo> instr_mem_info(Instr* instr) {
   }
   info.is_load = instr->isLoad();
   info.is_store = instr->isStore();
-  info.size = instr->getSize();
+  info.size = cutracer::memory_access_size(instr->getOpcode(), instr->getSize());
   return info;
 }
 
@@ -919,9 +919,11 @@ bool instrument_function_if_needed(CUcontext ctx, CUfunction func) {
            (should_instrument_instr_by_trace_category(instr) && should_instrument_instr_by_category(instr))) &&
           should_instrument_trace_pc(instr->getOffset());
       sass_by_opcode[opcode_id] = std::string(instr->getSass());
-      if (const auto mem_info = instr_mem_info(instr)) {
+      const auto mem_info = instr_mem_info(instr);
+      if (mem_info) {
         mem_info_by_opcode[opcode_id] = *mem_info;
       }
+      const int access_size = mem_info ? mem_info->size : instr->getSize();
 
       // Collect SASS binary encoding (nvbit 1.8+)
       {
@@ -938,7 +940,10 @@ bool instrument_function_if_needed(CUcontext ctx, CUfunction func) {
         /* get the operand "i" */
         const InstrType::operand_t* op = instr->getOperand(i);
         if (op->type == InstrType::OperandType::REG) {
-          for (int reg_idx = 0; reg_idx < instr->getSize() / 4; reg_idx++) {
+          // A .256 global transfer names each four-register group separately.
+          const int words =
+              mem_info && access_size == 32 && cutracer::is_global_256(instr->getOpcode()) ? 4 : instr->getSize() / 4;
+          for (int reg_idx = 0; reg_idx < words; reg_idx++) {
             operands.reg_nums.push_back(cutracer::register_word(op->u.reg.num, reg_idx));
           }
         } else if (op->type == InstrType::OperandType::UREG) {
@@ -1007,7 +1012,9 @@ bool instrument_function_if_needed(CUcontext ctx, CUfunction func) {
           // Memory value tracing (captures addresses + values at IPOINT_AFTER)
           if (trace_instruction_selected && is_instrument_type_enabled(InstrumentType::MEM_VALUE_TRACE)) {
             int mem_space = (int)instr->getMemorySpace();
-            instrument_memory_value_trace(instr, opcode_id, ctx_state, mref_idx, mem_space);
+            if (!instrument_memory_value_trace(instr, opcode_id, ctx_state, mref_idx, mem_space, access_size)) {
+              ++meta.instrumentation_errors;
+            }
           }
           mref_idx++;
         } else if (op->type == InstrType::OperandType::TMA_PARAM_HANDLE) {
@@ -1029,10 +1036,9 @@ bool instrument_function_if_needed(CUcontext ctx, CUfunction func) {
       // load_value_trace: what a strong load or value-returning atomic
       // returned, recorded after it from its destination registers.
       if (trace_instruction_selected && is_instrument_type_enabled(InstrumentType::LOAD_VALUE_TRACE)) {
-        const int dest_reg = load_value_destination(instr);
+        const int dest_reg = load_value_destination(instr, access_size);
         if (dest_reg >= 0) {
-          instrument_load_value_trace(instr, opcode_id, ctx_state, dest_reg,
-                                      cutracer::load_value_words(instr->getSize()));
+          instrument_load_value_trace(instr, opcode_id, ctx_state, dest_reg, cutracer::load_value_words(access_size));
           meta.load_value_opcodes.push_back(opcode_id);
         }
       }

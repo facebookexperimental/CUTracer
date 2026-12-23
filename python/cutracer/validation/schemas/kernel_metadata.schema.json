@@ -273,7 +273,7 @@
               },
               "load": { "type": "boolean", "description": "Instr::isLoad()" },
               "store": { "type": "boolean", "description": "Instr::isStore()" },
-              "size": { "type": "integer", "minimum": 0, "description": "Access size in bytes (Instr::getSize())" },
+              "size": { "type": "integer", "minimum": 0, "description": "Access size in bytes per lane, including 32 for LDG/STG with a .256 modifier." },
               "mrefs": { "type": "integer", "minimum": 0, "description": "Number of memory-reference (MREF) operands" }
             },
             "required": ["space", "load", "store", "size", "mrefs"],

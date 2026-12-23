@@ -11,6 +11,7 @@ import unittest
 from typing import Any
 
 import zstandard as zstd
+from cutracer.query.reader import TraceReader
 from cutracer.validation.json_validator import (
     JsonValidationError,
     validate_json_schema,
@@ -82,6 +83,69 @@ def _memory_value(size: int, *, load: bool = True) -> dict[str, Any]:
 class JsonValidatorTest(BaseValidationTest):
     """Core tests for JSON validator functions."""
 
+    def test_memory_value_256_round_trip(self) -> None:
+        for load, sass in (
+            (True, "@!P0 LDG.E.ENL2.256 R8, R4, desc[UR4][R2.64] ;"),
+            (False, "STG.E.ENL2.256 desc[UR4][R2.64], R4, R8 ;"),
+        ):
+            with self.subTest(sass=sass):
+                header = _capture_records(0)[0]
+                mem = {
+                    "space": "GLOBAL",
+                    "load": load,
+                    "store": not load,
+                    "size": 32,
+                    "mrefs": 1,
+                }
+                header["instructions"] = {"7": {"sass": sass, "mem": mem}}
+                row = _memory_value(32, load=load)
+                row["values"][31][-1] = 0xFFFFFFFF
+                path = self.create_temp_file(
+                    "wide.ndjson", f"{json.dumps(header)}\n{json.dumps(row)}\n"
+                )
+                result = validate_json_trace(path)
+                self.assertTrue(result["valid"], result["errors"])
+                metadata, record = TraceReader(path).iter_records()
+                self.assertEqual(metadata["instructions"]["7"]["mem"]["size"], 32)
+                self.assertEqual(record["access_size"], 32)
+                self.assertEqual(record["sass"], sass)
+                self.assertEqual(record["values"], row["values"])
+
+    def test_memory_value_word_count_and_range(self) -> None:
+        for size, words in (
+            (32, [0] * 4),
+            (32, [0] * 7),
+            (32, [0] * 9),
+            (32, [0] * 7 + [1 << 32]),
+            (16, [0] * 8),
+            (24, [0] * 4),
+        ):
+            with self.subTest(size=size, words=words):
+                row = _memory_value(size)
+                row["values"][31] = words
+                path = self.create_temp_file("bad.ndjson", json.dumps(row))
+                with self.assertRaises(JsonValidationError):
+                    validate_json_schema(path, "mem_value_trace")
+
+    def test_memory_value_256_only_requires_active_lane_payloads(self) -> None:
+        row = _memory_value(32)
+        row["values"][1] = []
+        path = self.create_temp_file("partial.ndjson", json.dumps(row))
+        self.assertTrue(validate_json_schema(path, "mem_value_trace"))
+        del row["active_mask"]
+        path.write_text(json.dumps(row))
+        with self.assertRaises(JsonValidationError):
+            validate_json_schema(path, "mem_value_trace")
+
+    def test_memory_value_legacy_widths(self) -> None:
+        rows = [_memory_value(size) for size in range(1, 17)]
+        for row in rows:
+            del row["active_mask"]
+        path = self.create_temp_file(
+            "legacy.ndjson", "\n".join(json.dumps(row) for row in rows)
+        )
+        self.assertTrue(validate_json_schema(path, "mem_value_trace"))
+
     def test_rz_store_without_a_mask_keeps_legacy_unknown_lanes(self) -> None:
         row = _memory_value(16, load=False)
         row["sass"] = "STG.E.128 [R2.64], RZ ;"
@@ -93,6 +157,9 @@ class JsonValidatorTest(BaseValidationTest):
         for size, operands, low, high in (
             (8, "RZ", 0, 2),
             (16, "RZ", 0, 4),
+            (32, "RZ, R24", 0, 4),
+            (32, "R4, RZ", 4, 8),
+            (32, "RZ, RZ", 0, 8),
         ):
             with self.subTest(size=size, operands=operands):
                 row = _memory_value(size, load=False)
@@ -121,6 +188,33 @@ class JsonValidatorTest(BaseValidationTest):
         row["sass"] = "STG.E.128 [R2.64], RZ ;"
         path.write_text(json.dumps(row))
         with self.assertRaisesRegex(JsonValidationError, "nonzero word in an RZ"):
+            validate_json_schema(path, "mem_value_trace")
+
+    def test_memory_value_256_rejects_stale_widths(self) -> None:
+        sass = "@P1 LDG.E.ENL2.256 R8, R4, desc[UR4][R2.64] ;"
+        for size, static in ((4, None), (4, 4), (16, 32), (32, 16)):
+            with self.subTest(size=size, static=static):
+                header = _capture_records(0)[0]
+                entry: dict[str, Any] = {"sass": sass}
+                if static is not None:
+                    entry["mem"] = {
+                        "space": "GLOBAL",
+                        "load": True,
+                        "store": False,
+                        "size": static,
+                        "mrefs": 1,
+                    }
+                header["instructions"] = {"7": entry}
+                path = self.create_temp_file(
+                    "stale.ndjson",
+                    f"{json.dumps(header)}\n{json.dumps(_memory_value(size))}\n",
+                )
+                with self.assertRaisesRegex(JsonValidationError, "Line 2: .*32-byte"):
+                    validate_json_schema(path, allow_mixed_types=True)
+
+        inline = {**_memory_value(16, load=False), "sass": "STG.E.ENL2.256 [R4], R8 ;"}
+        path = self.create_temp_file("inline.ndjson", json.dumps(inline))
+        with self.assertRaisesRegex(JsonValidationError, "32-byte"):
             validate_json_schema(path, "mem_value_trace")
 
     def test_metadata_and_completion_are_not_counted_as_instructions(self) -> None:

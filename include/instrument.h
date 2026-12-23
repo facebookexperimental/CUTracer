@@ -69,21 +69,24 @@ void instrument_memory_addr_trace(Instr* instr, int opcode_id, CTXstate* ctx_sta
  * @brief Insert memory access tracing with value capture instrumentation
  *
  * Collects memory addresses AND values for data flow analysis.
- * Always uses IPOINT_AFTER for consistent timing semantics.
+ * Defaults to IPOINT_AFTER so load results are available.
  *
  * @param instr The instruction to instrument
  * @param opcode_id The opcode identifier for this instruction
  * @param ctx_state The context state containing channel information
  * @param mref_idx Memory reference index
  * @param mem_space Memory space type (obtained via instr->getMemorySpace() in cutracer.cu)
+ * @param access_size Corrected per-lane access size in bytes
+ * @return false if the register layout cannot be captured faithfully
  */
-void instrument_memory_value_trace(Instr* instr, int opcode_id, CTXstate* ctx_state, int mref_idx, int mem_space);
+bool instrument_memory_value_trace(Instr* instr, int opcode_id, CTXstate* ctx_state, int mref_idx, int mem_space,
+                                   int access_size);
 
 /**
  * @brief The destination register of a strong load or value-returning atomic
  * that load_value_trace records, or -1 when it records none.
  */
-int load_value_destination(Instr* instr);
+int load_value_destination(Instr* instr, int access_size);
 
 /**
  * @brief Insert load_value_trace instrumentation (always IPOINT_AFTER)

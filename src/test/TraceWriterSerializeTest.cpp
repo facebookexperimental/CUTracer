@@ -392,22 +392,33 @@ TEST(SerializeRecordRapidjson, MemValueTrace_StoreOneRegPerLane) {
   EXPECT_EQ(out["values"][5], (nlohmann::json{6}));
 }
 
-TEST(SerializeRecordRapidjson, MemValueTrace_RegsPerLaneClampedToFour) {
+TEST(SerializeRecordRapidjson, MemValueTracePreservesBothVectorHalves) {
   mem_value_access_t mv{};
   mv.header.type = MSG_TYPE_MEM_VALUE_ACCESS;
   mv.is_load = 1;
-  mv.access_size = 64;  // (64 + 3) / 4 = 16, clamped to 4
-  for (int lane = 0; lane < 32; lane++) {
-    for (int reg = 0; reg < 4; reg++) {
-      mv.values[lane][reg] = reg;
-    }
+  mv.access_size = 32;
+  mv.active_mask = 0x80000001;
+  for (int word = 0; word < 8; ++word) {
+    mv.values[0][word] = word;
+    mv.values[31][word] = 0xffffffffu - word;
   }
-  const TraceRecord rec = TraceRecord::create_mem_value_trace(testCtx(), "SASS", 0, 0, &mv);
-  const nlohmann::json out = parseRj(rec);
+  const auto rec = TraceRecord::create_mem_value_trace(testCtx(), "LDG.E.ENL2.256", 0, 0, &mv);
+  const auto out = parseRj(rec);
+  EXPECT_EQ(out["access_size"], 32);
+  ASSERT_EQ(out["values"].size(), 32u);
+  EXPECT_EQ(out["values"][0], (nlohmann::json{0, 1, 2, 3, 4, 5, 6, 7}));
+  EXPECT_EQ(out["values"][31], (nlohmann::json{0xffffffffu, 0xfffffffeu, 0xfffffffdu, 0xfffffffcu, 0xfffffffbu,
+                                               0xfffffffau, 0xfffffff9u, 0xfffffff8u}));
+}
 
-  ASSERT_TRUE(out["values"].is_array());
-  // Clamp keeps the inner array at 4, never reading past values[lane][3].
-  EXPECT_EQ(out["values"][0].size(), 4u);
+TEST(SerializeRecordRapidjson, MemValueTraceCapsOversizedRecordsAtStorageCapacity) {
+  mem_value_access_t mv{};
+  mv.header.type = MSG_TYPE_MEM_VALUE_ACCESS;
+  mv.is_load = 1;
+  mv.access_size = 64;
+  const auto rec = TraceRecord::create_mem_value_trace(testCtx(), "SASS", 0, 0, &mv);
+  const auto out = parseRj(rec);
+  EXPECT_EQ(out["values"][0].size(), 8u);
 }
 
 // The ipoint label is the resolved position of the record's hook, which

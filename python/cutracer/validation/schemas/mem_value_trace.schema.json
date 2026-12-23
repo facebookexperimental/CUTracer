@@ -93,8 +93,8 @@
     },
     "access_size": {
       "type": "integer",
-      "minimum": 0,
-      "description": "Access size in bytes; determines how many 32-bit value words per thread are emitted (ceil(access_size/4), capped at 4)."
+      "anyOf": [{"minimum": 1, "maximum": 16}, {"const": 32}],
+      "description": "Bytes per lane. A 256-bit global load or store transfers 32 bytes."
     },
     "addrs": {
       "type": "array",
@@ -110,14 +110,15 @@
       "items": {
         "type": "array",
         "items": {
-          "type": "integer"
+          "type": "integer",
+          "minimum": -2147483648,
+          "maximum": 4294967295
         },
-        "minItems": 1,
-        "maxItems": 4
+        "maxItems": 8
       },
       "minItems": 32,
       "maxItems": 32,
-      "description": "Per-thread value words [thread_index][word_index]; inner length = ceil(access_size/4) capped at 4."
+      "description": "Per-lane 32-bit words, least significant first. The writer emits ceil(access_size/4) words for each lane; only active lanes carry valid data."
     },
     "active_mask": {
       "type": "string",
@@ -125,5 +126,13 @@
       "description": "Warp-level active lane mask (32-bit) after predicate filtering, hex string format e.g. '0xffffffff'. Optional for backward compat with pre-active_mask traces. Detector treats absence as unknown; treats 0x0 as invalid (runtime predicate filter prevents zero mask)."
     }
   },
+  "if": {"properties": {"access_size": {"const": 32}}},
+  "then": {
+    "description": "Each active lane must have eight words. The trace validator checks individual mask bits; without a mask, all lanes must be complete.",
+    "if": {"required": ["active_mask"]},
+    "then": {"properties": {"values": {"contains": {"minItems": 8}}}},
+    "else": {"properties": {"values": {"items": {"minItems": 8}}}}
+  },
+  "else": {"properties": {"values": {"items": {"minItems": 1, "maxItems": 4}}}},
   "additionalProperties": false
 }

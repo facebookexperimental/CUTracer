@@ -38,7 +38,7 @@ struct InstrMemInfo {
   int space = 0;  // InstrType::MemorySpace
   bool is_load = false;
   bool is_store = false;
-  int size = 0;   // access size in bytes (Instr::getSize())
+  int size = 0;   // Per-lane access size in bytes, including SASS width corrections
   int mrefs = 0;  // memory-reference (MREF) operands
 
   nlohmann::json to_json() const {

@@ -7,7 +7,7 @@
 namespace {
 constexpr unsigned kPartial = 0xa5298045u;
 constexpr int kThreads = 64;
-constexpr int kWords = 4;
+constexpr int kWords = 8;
 constexpr int kPlane = kThreads * kWords;
 
 // Each active lane copies one vector and clears disjoint, sentinel-filled
@@ -19,10 +19,22 @@ __global__ void vector_values(unsigned* data) {
   }
   unsigned* p = data + t * kWords;
   unsigned a, b, c, d;
+#if __CUDA_ARCH__ >= 1000
+  unsigned e, f, g, h;
+  asm volatile("ld.global.v8.u32 {%0,%1,%2,%3,%4,%5,%6,%7}, [%8];"
+               : "=r"(a), "=r"(b), "=r"(c), "=r"(d), "=r"(e), "=r"(f), "=r"(g), "=r"(h)
+               : "l"(p)
+               : "memory");
+  asm volatile("st.global.v8.u32 [%0], {%1,%2,%3,%4,%5,%6,%7,%8};" ::"l"(p + kPlane), "r"(a), "r"(b), "r"(c), "r"(d),
+               "r"(e), "r"(f), "r"(g), "r"(h)
+               : "memory");
+  asm volatile("st.global.v8.u32 [%0], {0,0,0,0,0,0,0,0};" ::"l"(p + 2 * kPlane) : "memory");
+#else
   asm volatile("ld.global.v4.u32 {%0,%1,%2,%3}, [%4];" : "=r"(a), "=r"(b), "=r"(c), "=r"(d) : "l"(p) : "memory");
   asm volatile("st.global.v4.u32 [%0], {%1,%2,%3,%4};" ::"l"(p + kPlane), "r"(a), "r"(b), "r"(c), "r"(d) : "memory");
-  asm volatile("st.global.v4.u32 [%0], {0,0,0,0};" ::"l"(p + 2 * kPlane) : "memory");
-  asm volatile("st.global.v2.u32 [%0], {0,0};" ::"l"(p + 3 * kPlane) : "memory");
+#endif
+  asm volatile("st.global.v4.u32 [%0], {0,0,0,0};" ::"l"(p + 3 * kPlane) : "memory");
+  asm volatile("st.global.v2.u32 [%0], {0,0};" ::"l"(p + 4 * kPlane) : "memory");
 }
 }  // namespace
 
@@ -36,7 +48,10 @@ __global__ void vector_values(unsigned* data) {
   } while (0)
 
 int main() {
-  std::vector<unsigned> actual(4 * kPlane, 0xdeadbeefu);
+  cudaDeviceProp prop{};
+  CHECK_CUDA(cudaGetDeviceProperties(&prop, 0));
+  const int width = prop.major >= 10 ? 8 : 4;
+  std::vector<unsigned> actual(5 * kPlane, 0xdeadbeefu);
   for (int i = 0; i < kPlane; ++i) {
     actual[i] = 0x81204010u + i;
   }
@@ -47,10 +62,17 @@ int main() {
     }
     for (int j = 0; j < kWords; ++j) {
       const int i = t * kWords + j;
-      expected[kPlane + i] = actual[i];
-      expected[2 * kPlane + i] = 0;
-      if (j < 2) {
+      if (j < width) {
+        expected[kPlane + i] = actual[i];
+      }
+      if (width == 8) {
+        expected[2 * kPlane + i] = 0;
+      }
+      if (j < 4) {
         expected[3 * kPlane + i] = 0;
+      }
+      if (j < 2) {
+        expected[4 * kPlane + i] = 0;
       }
     }
   }
