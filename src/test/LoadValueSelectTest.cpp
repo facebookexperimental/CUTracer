@@ -6,6 +6,7 @@
 #include <gtest/gtest.h>
 
 #include "load_value_select.h"
+#include "memory_operand.h"
 
 using cutracer::is_load_value_instruction;
 using cutracer::kZeroRegister;
@@ -42,6 +43,13 @@ TEST(LoadValueSelect, NoDestinationOrAnUnsupportedWidthIsNotSelected) {
   EXPECT_FALSE(is_load_value_instruction("LDG.E.128.STRONG.GPU R4, desc[UR4][R2.64] ;", 4, 16));
   EXPECT_FALSE(is_load_value_instruction("", 4, 4));
   EXPECT_FALSE(is_load_value_instruction("@P0", 4, 4));
+}
+
+TEST(MemoryOperand, ZeroIsNotARegisterTuple) {
+  for (int word = 0; word < 4; ++word) {
+    EXPECT_EQ(kZeroRegister, cutracer::register_word(kZeroRegister, word));
+    EXPECT_EQ(12 + word, cutracer::register_word(12, word));
+  }
 }
 
 TEST(LoadValueSelect, WordsPerLane) {

@@ -1218,6 +1218,20 @@ test_python_module() {
   return 0
 }
 
+# Keep the binary and trace private to this invocation. The checker rejects
+# missing vector instructions even if the trace itself is schema-valid.
+test_vector_values() (
+  local src="$PROJECT_ROOT/tests/vector_values"
+  local out='' rc='' sig
+  for sig in 1 2 3 13 15; do eval "trap 'exit $((sig + 128))' $sig"; done
+  trap 'rc=$?; set +e; rm -rf -- "$out"; exit "$rc"' EXIT
+  out=$(mktemp -d) || return 1
+  nvcc -O3 -arch="${ARCH:-native}" "$src/vector_values.cu" -o "$out/probe" || return 1
+  cd "$src" || return 1
+  VECTOR_VALUES_PROBE="$out/probe" VECTOR_VALUES_SO="$PROJECT_ROOT/lib/cutracer.so" \
+    python3 -m unittest test_vector_values
+)
+
 # Function to test mem_value_trace (memory value tracing)
 test_mem_value_trace() {
   echo "🧪 Testing memory value tracing (mem_value_trace)..."
@@ -1251,6 +1265,11 @@ test_mem_value_trace() {
 
   if ! build_smem_tail || ! test_smem_tail_values; then
     echo "❌ smem_tail value check failed"
+    return 1
+  fi
+
+  if ! test_vector_values; then
+    echo "❌ Vector load/store value check failed"
     return 1
   fi
 

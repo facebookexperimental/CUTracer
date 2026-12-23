@@ -14,7 +14,8 @@ All message structs share a common `message_header_t` with a `type` field that i
   - `is_load`: 1=load, 0=store.
   - `access_size`: bytes per lane (1, 2, 4, 8, or 16).
   - `values`: max 128-bit per lane (4×32-bit). Only `ceil(access_size/4)` registers are meaningful.
-  - ~820 bytes per record. Always captured at `IPOINT_AFTER`.
+  - A store from `RZ` contributes zero for every word of its data operand. Ignore lanes outside `active_mask`; nonzero words in an active `RZ` store indicate a corrupt trace that needs recapture.
+  - 840 bytes per record. Captured at `IPOINT_AFTER` by default.
 - `opcode_only_t` (type = `MSG_TYPE_OPCODE_ONLY`)
   - Fields: `kernel_launch_id`, `cta_id_{x,y,z}`, `pc`, `warp_id`, `opcode_id`.
   - Lightweight; used for instruction histogram analysis.

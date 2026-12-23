@@ -12,14 +12,42 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Union
+from typing import Any, Dict, List, Mapping, Union
 
 import jsonschema
 from tritonparse._json_compat import JSONDecodeError, loads
 from zstandard import ZstdError
 
 from .compression import detect_compression, open_trace_file
+from .instruction_table import instruction_entries, rz_store_word_indices
 from .schema_loader import SCHEMAS_BY_TYPE
+
+
+def _memory_value_error(
+    record: Mapping[str, Any], entry: Mapping[str, Any]
+) -> str | None:
+    """An older writer could read past RZ on a vector store."""
+    size = record["access_size"]
+    zero_words = ()
+    if not record["is_load"] and "active_mask" in record:
+        zero_words = rz_store_word_indices(
+            entry.get("sass") or record.get("sass", ""), size
+        )
+    if zero_words:
+        mask = int(record["active_mask"], 16)
+        if not 0 < mask <= 0xFFFFFFFF:
+            return "expected a nonzero 32-bit active_mask"
+        count = size // 4
+        for lane, words in enumerate(record["values"]):
+            if not mask & (1 << lane):
+                continue
+            if len(words) != count:
+                return f"values.{lane}: expected {count} words, got {len(words)}"
+            if any(words[i] != 0 for i in zero_words):
+                return (
+                    f"values.{lane}: nonzero word in an RZ store; recapture the trace"
+                )
+    return None
 
 
 class JsonValidationError(Exception):
@@ -149,6 +177,7 @@ def validate_json_schema(
         for msg_type, schema in SCHEMAS_BY_TYPE.items()
     }
     default_validator = validators[message_type]
+    instructions: dict[str, Mapping[str, Any]] = {}
 
     errors: List[str] = []
     line_num = 0
@@ -204,8 +233,15 @@ def validate_json_schema(
                             f"Line {line_num}: Schema error at '{field_path}': "
                             f"{error.message}"
                         )
-                    if len(errors) >= max_errors:
-                        break
+                elif record_type == "kernel_metadata":
+                    instructions = instruction_entries(record)
+                elif record_type == "mem_value_trace":
+                    entry = instructions.get(str(record["opcode_id"]), {})
+                    value_error = _memory_value_error(record, entry)
+                    if value_error:
+                        errors.append(f"Line {line_num}: {value_error}")
+                if errors and len(errors) >= max_errors:
+                    break
 
     except Exception as e:
         errors.append(f"File reading error: {str(e)}")

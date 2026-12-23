@@ -7,10 +7,9 @@
 
 #include <string_view>
 
-namespace cutracer {
+#include "memory_operand.h"
 
-// The register number NVBit gives RZ.
-inline constexpr int kZeroRegister = 255;
+namespace cutracer {
 
 // Whether load_value_trace records an instruction: a strong load (LD or LDG
 // with the STRONG modifier, the lowering of ld.relaxed, ld.acquire and

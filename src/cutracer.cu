@@ -54,6 +54,7 @@
 #include "kernel_checksum.h"
 #include "launch_attributes.h"
 #include "load_value_select.h"
+#include "memory_operand.h"
 
 /* analysis functionality */
 #include "analysis.h"
@@ -938,7 +939,7 @@ bool instrument_function_if_needed(CUcontext ctx, CUfunction func) {
         const InstrType::operand_t* op = instr->getOperand(i);
         if (op->type == InstrType::OperandType::REG) {
           for (int reg_idx = 0; reg_idx < instr->getSize() / 4; reg_idx++) {
-            operands.reg_nums.push_back(op->u.reg.num + reg_idx);
+            operands.reg_nums.push_back(cutracer::register_word(op->u.reg.num, reg_idx));
           }
         } else if (op->type == InstrType::OperandType::UREG) {
           for (int reg_idx = 0; reg_idx < instr->getSize() / 4; reg_idx++) {

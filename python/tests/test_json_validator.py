@@ -58,8 +58,70 @@ def _capture_records(count: int) -> list[dict[str, Any]]:
     return [header, *({**event, "trace_index": i} for i in range(count)), footer]
 
 
+def _memory_value(size: int, *, load: bool = True) -> dict[str, Any]:
+    return {
+        "type": "mem_value_trace",
+        "ctx": "0x1",
+        "trace_index": 0,
+        "timestamp": 1,
+        "grid_launch_id": 0,
+        "cta": [0, 0, 0],
+        "warp": 0,
+        "opcode_id": 7,
+        "pc": "0x70",
+        "ipoint": "A",
+        "mem_space": 3,
+        "is_load": load,
+        "access_size": size,
+        "active_mask": "0x80000001",
+        "addrs": [lane * size for lane in range(32)],
+        "values": [list(range((size + 3) // 4)) for _ in range(32)],
+    }
+
+
 class JsonValidatorTest(BaseValidationTest):
     """Core tests for JSON validator functions."""
+
+    def test_rz_store_without_a_mask_keeps_legacy_unknown_lanes(self) -> None:
+        row = _memory_value(16, load=False)
+        row["sass"] = "STG.E.128 [R2.64], RZ ;"
+        del row["active_mask"]
+        path = self.create_temp_file("old.ndjson", json.dumps(row))
+        self.assertTrue(validate_json_schema(path, "mem_value_trace"))
+
+    def test_rz_store_checks_only_active_lanes_and_only_the_zero_group(self) -> None:
+        for size, operands, low, high in (
+            (8, "RZ", 0, 2),
+            (16, "RZ", 0, 4),
+        ):
+            with self.subTest(size=size, operands=operands):
+                row = _memory_value(size, load=False)
+                header = _capture_records(0)[0]
+                header["instructions"] = {
+                    "7": {
+                        "sass": f"@!P0 STG.E.{8 * size} desc[UR4][R2.64], {operands} ;"
+                    }
+                }
+                # Inactive lane values are deliberately left nonzero.
+                for lane in (0, 31):
+                    row["values"][lane][low:high] = [0] * (high - low)
+                path = self.create_temp_file(
+                    "zero.ndjson", f"{json.dumps(header)}\n{json.dumps(row)}\n"
+                )
+                self.assertTrue(validate_json_schema(path, allow_mixed_types=True))
+                row["values"][31][high - 1] = 1
+                path.write_text(f"{json.dumps(header)}\n{json.dumps(row)}\n")
+                with self.assertRaisesRegex(JsonValidationError, "values.31: .*RZ"):
+                    validate_json_schema(path, allow_mixed_types=True)
+
+        row = _memory_value(16, load=False)
+        row["sass"] = "STG.E.128 [RZ.64], R8 ;"
+        path = self.create_temp_file("address.ndjson", json.dumps(row))
+        self.assertTrue(validate_json_schema(path, "mem_value_trace"))
+        row["sass"] = "STG.E.128 [R2.64], RZ ;"
+        path.write_text(json.dumps(row))
+        with self.assertRaisesRegex(JsonValidationError, "nonzero word in an RZ"):
+            validate_json_schema(path, "mem_value_trace")
 
     def test_metadata_and_completion_are_not_counted_as_instructions(self) -> None:
         for count, compressed in ((0, False), (2, False), (0, True), (2, True)):

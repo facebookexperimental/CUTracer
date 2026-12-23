@@ -9,6 +9,7 @@
  * terms. See LICENSE-BSD file in the root directory for NVIDIA's license terms.
  */
 
+#include <algorithm>
 #include <cstdlib>
 
 #include "analysis.h"
@@ -17,6 +18,7 @@
 #include "instrument_metadata.h"
 #include "load_value_select.h"
 #include "log.h"
+#include "memory_operand.h"
 #include "nvbit.h"
 
 /**
@@ -70,6 +72,14 @@ void instrument_opcode_only(Instr* instr, int opcode_id, CTXstate* ctx_state) {
   nvbit_add_call_arg_const_val64(instr, instr->getOffset());
 }
 
+static void add_register_value(Instr* instr, int reg) {
+  if (reg == cutracer::kZeroRegister) {
+    nvbit_add_call_arg_const_val32(instr, 0, true);
+  } else {
+    nvbit_add_call_arg_reg_val(instr, reg, true);
+  }
+}
+
 /**
  * @brief Instruments an instruction to trace the values of its register operands.
  *
@@ -121,9 +131,7 @@ bool instrument_register_trace(Instr* instr, int opcode_id, CTXstate* ctx_state,
 
   // Pass register values (variadic)
   for (int num : operands.reg_nums) {
-    /* last parameter tells it is a variadic parameter passed to
-     * the instrument function record_reg_val() */
-    nvbit_add_call_arg_reg_val(instr, num, true);
+    add_register_value(instr, num);
   }
   for (int num : operands.ureg_nums) {
     nvbit_add_call_arg_ureg_val(instr, num, true);
@@ -321,44 +329,18 @@ void instrument_memory_value_trace(Instr* instr, int opcode_id, CTXstate* ctx_st
   // Is load operation (1=load, 0=store)
   nvbit_add_call_arg_const_val32(instr, is_load ? 1 : 0);
 
-  // For Global/Local memory, we need to pass register values
-  // For Shared memory, device function will read directly from memory
-  int num_regs = 0;
-  std::vector<int> value_reg_nums;
-
+  // The address is part of MREF. Shared memory is read directly on device.
+  int first = -1;
   if (mem_space != static_cast<int>(InstrType::MemorySpace::SHARED)) {
-    // Find the register operand that holds the value
-    // For load: destination register (usually first REG operand)
-    // For store: source register (usually last REG operand that's not part of address)
-    int num_operands = instr->getNumOperands();
-    int regs_needed = (access_size + 3) / 4;  // Number of 32-bit registers needed
-    if (regs_needed > 4) regs_needed = 4;     // Cap at 4 (128 bits)
-
-    for (int i = 0; i < num_operands && (int)value_reg_nums.size() < regs_needed; i++) {
-      const InstrType::operand_t* op = instr->getOperand(i);
+    for (int i = 0; i < instr->getNumOperands(); ++i) {
+      const auto* op = instr->getOperand(i);
       if (op->type == InstrType::OperandType::REG) {
-        // For load: first REG operand is the destination
-        // For store: we want the source data register, which is typically at a different position
-        // The MREF operand contains address, REG operands are data
-        if (is_load) {
-          // First REG operand is destination for loads
-          for (int reg_idx = 0; reg_idx < regs_needed && (int)value_reg_nums.size() < regs_needed; reg_idx++) {
-            value_reg_nums.push_back(op->u.reg.num + reg_idx);
-          }
-          break;  // Found destination register(s)
-        } else {
-          // For stores, we want the source data register
-          // Skip if this looks like an address register (part of MREF)
-          // Typically for stores like STG [R10], R8 - R8 is the source
-          // We collect all REG operands that aren't part of address
-          for (int reg_idx = 0; reg_idx < regs_needed && (int)value_reg_nums.size() < regs_needed; reg_idx++) {
-            value_reg_nums.push_back(op->u.reg.num + reg_idx);
-          }
-        }
+        first = op->u.reg.num;
+        break;
       }
     }
-    num_regs = value_reg_nums.size();
   }
+  const int num_regs = first < 0 ? 0 : std::min((access_size + 3) / 4, 4);
 
   // Number of register values to follow
   nvbit_add_call_arg_const_val32(instr, num_regs);
@@ -374,8 +356,8 @@ void instrument_memory_value_trace(Instr* instr, int opcode_id, CTXstate* ctx_st
   nvbit_add_call_arg_const_val32(instr, trace_warp_mask());
 
   // Add register values as variadic arguments
-  for (int reg_num : value_reg_nums) {
-    nvbit_add_call_arg_reg_val(instr, reg_num, true);
+  for (int word = 0; word < num_regs; ++word) {
+    add_register_value(instr, cutracer::register_word(first, word));
   }
 }
 
