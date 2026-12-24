@@ -24,6 +24,7 @@ import os
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
+from cutracer.platforms import get_platform
 from cutracer.reduce.reduce import (
     ConfigDoesNotTriggerError,
     reduce_bisect,
@@ -150,7 +151,7 @@ def replay_config(
     hang rule and launch handling the search ran it under (the in-process form
     of the `Reduce:` line `cutracer stress` prints)."""
     target = _triggering_target(triggering)
-    mode_delay = get_mode(config.strategy).delay_mode
+    mode_delay = get_mode(config.strategy, config.platform).delay_mode
     fields: Dict[str, Any] = (
         {
             "delay_mode": None if mode_delay == "random" else mode_delay,
@@ -181,6 +182,8 @@ def replay_config(
         # same host work per launch (see `_records_launches`).
         kernel_events="nostack" if _launch_options(config) else None,
         **_launch_options(config),
+        platform=config.platform,
+        platform_options=config.platform_options,
     )
 
 
@@ -499,11 +502,22 @@ def confirm_finding(  # noqa: C901
             f"the confirmation replay failed: {final.error or final.outcome.value}",
         )
     weak = weak_reason(result)
-    target_check = check_target(
-        evaluate, replay, triggering, minimal, runs=confidence_runs, weak=weak
+    # A platform whose replays cannot vary the delayed warps or the delay
+    # runs neither check.
+    checks = get_platform(config.platform).confirm_checks
+    target_check = (
+        check_target(
+            evaluate, replay, triggering, minimal, runs=confidence_runs, weak=weak
+        )
+        if checks
+        else None
     )
-    zero_delay_check = check_zero_delay(
-        evaluate, replay, triggering, minimal, runs=confidence_runs, weak=weak
+    zero_delay_check = (
+        check_zero_delay(
+            evaluate, replay, triggering, minimal, runs=confidence_runs, weak=weak
+        )
+        if checks
+        else None
     )
     return reduced_to(
         CONFIRMED,

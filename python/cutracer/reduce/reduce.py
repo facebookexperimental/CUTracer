@@ -19,6 +19,7 @@ from typing import Callable, Mapping, Optional, Sequence
 
 from click import ClickException, echo
 from cutracer.cutracer_logger import get_logger
+from cutracer.platforms import DEFAULT_DEVICE, Settings
 from cutracer.reduce.config_mutator import DelayConfigMutator, DelayPoint
 from cutracer.runner import (
     InstrumentationConfig,
@@ -89,6 +90,9 @@ class ReplayConfig:
     not_interesting_exit_codes: tuple[int, ...] = (1,)
     exact_kernel_name: Optional[str] = None
     exact_kernel_checksum: Optional[str] = None
+    # The platform that replays each candidate (see InstrumentationConfig).
+    platform: str = DEFAULT_DEVICE
+    platform_options: Settings = ()
 
     def __post_init__(self) -> None:
         if self.timeout <= 0:
@@ -448,6 +452,8 @@ def _run_replay_once(  # noqa: C901
                 timeout=config.timeout,
                 base_env=config.base_env,
                 capture_output=config.capture_output or config.exit_quarantine_ns > 0,
+                platform=config.platform,
+                platform_options=config.platform_options,
             ),
             runner=runner or run_process_group,
         )

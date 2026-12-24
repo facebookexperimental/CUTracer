@@ -30,6 +30,14 @@ from typing import Any, Callable, Mapping, Optional, Sequence, TypeVar
 
 import click
 from cutracer.file_utils import file_sha256
+from cutracer.platforms import (
+    DEFAULT_DEVICE,
+    FATAL_PATTERN_ENV,
+    get_platform,
+    Platform,
+    PLATFORM_ENV,
+    Settings,
+)
 
 RunTarget = Callable[..., "subprocess.CompletedProcess[str]"]
 
@@ -83,6 +91,10 @@ class InstrumentationConfig:
     use_bundled_cuda_tools: bool = True
     exact_kernel_name: Optional[str] = None
     exact_kernel_checksum: Optional[str] = None
+    # The --device that runs the target (`cutracer.platforms`), and the
+    # settings of that platform's own options (`Platform.settings`).
+    platform: str = DEFAULT_DEVICE
+    platform_options: Settings = ()
 
 
 @dataclass(frozen=True)
@@ -539,7 +551,8 @@ def _resolve_and_build_env(
     *,
     reject_inherited_injection: bool = True,
 ) -> tuple[str, dict]:
-    """Resolve cutracer.so and assemble the CUTracer environment for a config.
+    """Resolve the runtime and assemble the environment of a config's run, on
+    the config's platform (`cutracer.platforms`).
 
     Shared by the ``trace`` CLI path and the programmatic run path so both
     resolve the library and build env vars identically. Programmatic callers
@@ -547,12 +560,30 @@ def _resolve_and_build_env(
     the child environment and overwrite CUDA_INJECTION64_PATH; the CLI path
     keeps the stricter inherited-environment diagnostic for direct invocations.
     """
-    so_path = resolve_cutracer_so(
-        config.cutracer_so,
-        reject_inherited_injection=reject_inherited_injection,
+    target_platform = get_platform(config.platform)
+    runtime, run_env = target_platform.build_env(
+        config, reject_inherited_injection=reject_inherited_injection
     )
-    run_env = build_cutracer_env(
-        cutracer_so=so_path,
+    # Oracles recognize a run on another platform by these variables, which
+    # an inherited environment must not set for a run on this one.
+    run_env.pop(PLATFORM_ENV, None)
+    run_env.pop(FATAL_PATTERN_ENV, None)
+    if target_platform.name != DEFAULT_DEVICE:
+        run_env[PLATFORM_ENV] = target_platform.name
+        if target_platform.fatal_pattern:
+            run_env[FATAL_PATTERN_ENV] = target_platform.fatal_pattern
+    return runtime or "", run_env
+
+
+def _cleanup_env(config: InstrumentationConfig, run_env: Mapping[str, str]) -> None:
+    """Remove what the config's platform created for a run's environment."""
+    get_platform(config.platform).cleanup_env(run_env)
+
+
+def _build_env(config: InstrumentationConfig, *, cutracer_so: str) -> dict:
+    """The CUTracer environment of a config, with `cutracer_so` injected."""
+    return build_cutracer_env(
+        cutracer_so=cutracer_so,
         instrument=config.instrument,
         analysis=config.analysis,
         kernel_filters=config.kernel_filters,
@@ -594,7 +625,34 @@ def _resolve_and_build_env(
         use_bundled_cuda_tools=config.use_bundled_cuda_tools,
         group_tags=config.group_tags,
     )
-    return so_path, run_env
+
+
+def _build_cuda_env(
+    config: InstrumentationConfig, *, reject_inherited_injection: bool
+) -> tuple[str, dict]:
+    """--device cuda: NVBit injects cutracer.so into the target."""
+    so_path = resolve_cutracer_so(
+        config.cutracer_so,
+        reject_inherited_injection=reject_inherited_injection,
+    )
+    return so_path, _build_env(config, cutracer_so=so_path)
+
+
+def _cuda_stress_modes() -> dict:
+    # Imported here: the stress package imports this module.
+    from cutracer.stress.modes import cuda_modes
+
+    return cuda_modes()
+
+
+# The default platform (`cutracer.platforms`).
+CUDA_PLATFORM = Platform(
+    name=DEFAULT_DEVICE,
+    summary="NVBit injects cutracer.so (CUDA_INJECTION64_PATH)",
+    build_env=_build_cuda_env,
+    injection_env=("CUDA_INJECTION64_PATH",),
+    stress_modes=_cuda_stress_modes,
+)
 
 
 _ConfigT = TypeVar("_ConfigT", bound=InstrumentationConfig)
@@ -628,7 +686,10 @@ def run_instrumented_target(
 
     config = with_run_delay_seed(config)
     _so_path, run_env = _resolve_and_build_env(config, reject_inherited_injection=False)
-    return _run_with_environment(argv, config, run_env, runner=runner)
+    try:
+        return _run_with_environment(argv, config, run_env, runner=runner)
+    finally:
+        _cleanup_env(config, run_env)
 
 
 def _run_with_environment(

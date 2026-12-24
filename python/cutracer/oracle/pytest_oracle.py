@@ -419,9 +419,41 @@ def _write_atomically(path: Path, text: str) -> None:
     os.replace(temporary, path)
 
 
+# How CUTracer's runner marks a run on a platform other than the default one,
+# whose mark is CUDA_INJECTION64_PATH (cutracer.platforms; this script cannot
+# import it): the platform's name, and a regex matching the line with which
+# that platform's runtime aborts a run.
+PLATFORM_ENV = "CUTRACER_PLATFORM"
+FATAL_PATTERN_ENV = "CUTRACER_FATAL_PATTERN"
+
+
+def injected(env: Dict[str, str]) -> bool:
+    """Whether the environment runs CUTracer: cutracer.so, or the delay
+    injection of another platform, which the runner marks."""
+    if env.get("CUDA_INJECTION64_PATH"):
+        return True
+    return bool(env.get("CUTRACER_INSTRUMENT")) and bool(env.get(PLATFORM_ENV))
+
+
+def _aborted(env: Dict[str, str], output: str) -> Optional[str]:
+    """Why a run measured nothing because its platform's runtime aborted it
+    (a line of `output` matching the platform's pattern); None otherwise."""
+    pattern = env.get(FATAL_PATTERN_ENV)
+    if not pattern:
+        return None
+    try:
+        match = re.search(pattern, output)
+    except re.error as error:
+        return f"{FATAL_PATTERN_ENV} is not a regular expression ({error})"
+    if match is None:
+        return None
+    platform = env.get(PLATFORM_ENV) or "instrumented"
+    return f"the {platform} runtime aborted the run ({match[0]})"
+
+
 def _injection_error(plain: bool, env: Dict[str, str]) -> Optional[str]:
     """Why the injection's presence does not match `plain`; None when it does."""
-    if plain == bool(env.get("CUDA_INJECTION64_PATH")):
+    if plain == injected(env):
         return (
             "a plain run found CUTracer's injection in its environment"
             if plain
@@ -1378,6 +1410,12 @@ def _run_pytest(  # noqa: C901
             _copy_dump_back(evidence, dump, replay)
         if errors:
             return finish(INCOMPLETE, "; ".join(errors))
+        # Only a run on another platform has an abort line to look for.
+        if env.get(FATAL_PATTERN_ENV):
+            log = (attempt / "pytest.log").read_text(errors="replace")
+            aborted = _aborted(env, log)
+            if aborted is not None:
+                return finish(INCOMPLETE, aborted)
         report = json.loads(report_path.read_text())
         pinned = _pinned_signature(options.signature_file)
         expected = (
@@ -1532,6 +1570,9 @@ def _run_cmd(  # noqa: C901
                 "; ".join(errors) if errors else "the command reported no exit code",
             )
         output = log_path.read_text(errors="replace")
+        aborted = _aborted(env, output)
+        if aborted is not None:
+            return finish(INCOMPLETE, aborted)
         pinned = _pinned_signature(options.signature_file)
         code, reason, sig = classify_cmd(
             returncode,

@@ -483,6 +483,56 @@ class RunCmdOracleTest(_OracleTestCase):
         )
 
 
+class PlatformMarkOracleTest(_OracleTestCase):
+    """A run on another platform, which the runner marks instead of injecting
+    cutracer.so."""
+
+    # How CUTracer's runner marks a run on a platform other than the default
+    # one, whose mark is CUDA_INJECTION64_PATH.
+    MARKED = {
+        "CUTRACER_INSTRUMENT": "random_delay",
+        "CUTRACER_PLATFORM": "other",
+        "CUTRACER_FATAL_PATTERN": "other-runtime: FATAL",
+    }
+
+    def test_a_marked_run_counts_as_injected(self) -> None:
+        script = {"exit": 0, "config": _config(), "launch": True}
+        self.assertEqual(self.fx.run(script, injected=False, env=self.MARKED), PASSED)
+        self.assertEqual(
+            self.fx.run(script, injected=False, env=self.MARKED, plain=True),
+            INCOMPLETE,
+        )
+
+    def test_the_mark_needs_an_instrumentation_mode(self) -> None:
+        script = {"exit": 0, "config": _config(), "launch": True}
+        mark = {"CUTRACER_PLATFORM": "other"}
+        self.assertEqual(self.fx.run(script, injected=False, env=mark), INCOMPLETE)
+
+    def test_a_run_its_runtime_aborted_measured_nothing(self) -> None:
+        script = {
+            "exit": 0,
+            "config": _config(),
+            "launch": True,
+            "output": "other-runtime: FATAL: cannot read config.json\n",
+        }
+        self.assertEqual(
+            self.fx.run(script, injected=False, env=self.MARKED), INCOMPLETE
+        )
+        self.assertEqual(
+            self.fx.outcome()["reason"],
+            "the other runtime aborted the run (other-runtime: FATAL)",
+        )
+
+    def test_without_a_pattern_the_output_is_only_output(self) -> None:
+        script = {
+            "exit": 0,
+            "config": _config(),
+            "launch": True,
+            "output": "other-runtime: FATAL: cannot read config.json\n",
+        }
+        self.assertEqual(self.fx.run(script), PASSED)
+
+
 class ClassifyCmdTest(_OracleTestCase):
     def test_outcomes(self) -> None:
         classify = self.oracle.classify_cmd

@@ -44,6 +44,14 @@ from typing import (
 )
 
 import click
+from cutracer.platforms import (
+    DEFAULT_DEVICE,
+    device_args,
+    FATAL_PATTERN_ENV,
+    get_platform,
+    PLATFORM_ENV,
+    Settings,
+)
 from cutracer.runner import (
     InstrumentationConfig,
     run_instrumented_target,
@@ -419,6 +427,10 @@ class StressConfig:
     expected_kernel_checksum: Optional[str] = None
     exact_kernel_name: Optional[str] = None
     exact_kernel_checksum: Optional[str] = None
+    # The --device that runs every run of the search (`cutracer.platforms`),
+    # and the settings of that platform's own options (`Platform.settings`).
+    platform: str = DEFAULT_DEVICE
+    platform_options: Settings = ()
 
     def __post_init__(self) -> None:  # noqa: C901
         # The `cutracer stress` CLI rejects an empty ladder with a UsageError,
@@ -449,14 +461,14 @@ class StressConfig:
             )
         if not 0 <= self.exit_quarantine_ns <= 0xFFFFFFFF:
             raise ValueError("exit_quarantine_ns must be an unsigned 32-bit ns value")
-        if self.strategy not in get_modes():
+        if self.strategy not in get_modes(self.platform):
             raise ValueError(f"unknown stress strategy {self.strategy!r}")
         if self.isolate_by is not None and self.isolate_by not in ISOLATE_KINDS:
             raise ValueError(
                 f"isolate_by must be one of {', '.join(ISOLATE_KINDS)}, got "
                 f"{self.isolate_by!r}"
             )
-        if get_mode(self.strategy).isolates_targets:
+        if get_mode(self.strategy, self.platform).isolates_targets:
             if self.warpgroup_ids or self.auto_warpgroups:
                 raise ValueError(
                     "warpgroup_ids and auto_warpgroups do not apply to an isolate search"
@@ -507,6 +519,7 @@ class StressConfig:
             raise ValueError("isolate_ranks must be >= 0")
         if any(not 0 <= warp < _MAX_WARPS for warp in self.isolate_warps or []):
             raise ValueError(f"isolate_warps must be in [0, {_MAX_WARPS})")
+        get_platform(self.platform).validate_search(self)
 
 
 @dataclass
@@ -880,13 +893,16 @@ def _no_data_timeout_s(config: StressConfig) -> int:
 
 
 def _delay_patterns(config: StressConfig) -> Optional[str]:
-    return config.delay_patterns or get_mode(config.strategy).delay_patterns
+    return (
+        config.delay_patterns
+        or get_mode(config.strategy, config.platform).delay_patterns
+    )
 
 
 def _isolate_by(config: StressConfig) -> Optional[str]:
     """What each attempt of `config`'s search stalls (`ISOLATE_KINDS`); None
     for a mode that does not isolate targets."""
-    mode = get_mode(config.strategy)
+    mode = get_mode(config.strategy, config.platform)
     if not mode.isolates_targets:
         return None
     return config.isolate_by or mode.isolate_by
@@ -936,7 +952,7 @@ def _triggering_target(triggering: TriggeringConfig) -> Optional[DelayTarget]:
 def _launch_options(config: StressConfig) -> Dict[str, Any]:
     """The InstrumentationConfig fields that set how every run of `config`'s
     mode launches kernels, control runs and replays included."""
-    if not get_mode(config.strategy).nonblocking_launches:
+    if not get_mode(config.strategy, config.platform).nonblocking_launches:
         return {}
     return {"nonblocking_launches": True, "cpu_callstack": "0"}
 
@@ -945,7 +961,7 @@ def _launch_args(config: StressConfig) -> List[str]:
     """`_launch_options` as `cutracer trace` / `cutracer reduce` options, with
     the kernel events every run of a non-blocking mode records, so that a
     replay does the same host work per launch (see `_records_launches`)."""
-    if not get_mode(config.strategy).nonblocking_launches:
+    if not get_mode(config.strategy, config.platform).nonblocking_launches:
         return []
     return [
         "--nonblocking-launches",
@@ -969,7 +985,7 @@ def _records_launches(
     return (
         warpgroup is not None
         or target is not None
-        or get_mode(config.strategy).nonblocking_launches
+        or get_mode(config.strategy, config.platform).nonblocking_launches
     )
 
 
@@ -986,10 +1002,19 @@ def _replay_args(
     targeted, so a replay must pass the targeting again.
     """
     args = ["-i", "random_delay", "-a", "random_delay", "--delay-ns", str(delay_ns)]
-    args += _targeting_args(config, warpgroup=warpgroup, target=target)
+    args += _targeting_args(config, warpgroup=warpgroup, target=target, command="trace")
     if config.kernel_timeout_s > 0:
         args += ["--no-data-timeout-s", "0"]
     return args
+
+
+def _platform_args(config: StressConfig, *, command: str) -> List[str]:
+    """The search's platform as options of a printed `cutracer trace` (command
+    "trace") or `cutracer reduce` line; none for the default platform."""
+    platform = get_platform(config.platform)
+    return device_args(platform.name) + platform.replay_args(
+        dict(config.platform_options), command=command, output_dir=config.output_dir
+    )
 
 
 def _targeting_args(
@@ -997,9 +1022,10 @@ def _targeting_args(
     *,
     warpgroup: Optional[int],
     target: Optional[DelayTarget],
+    command: str,
 ) -> List[str]:
     """Options that `cutracer trace` and `cutracer reduce` share to restore an
-    attempt's targeting, kernel timeout and launch handling."""
+    attempt's platform, targeting, kernel timeout and launch handling."""
     args: List[str] = []
     if config.kernel_filters:
         args += ["-k", config.kernel_filters]
@@ -1013,7 +1039,7 @@ def _targeting_args(
             args += ["--delay-warp-mask", target.warp_mask]
         patterns = fields["delay_patterns"]
     else:
-        delay_mode = get_mode(config.strategy).delay_mode
+        delay_mode = get_mode(config.strategy, config.platform).delay_mode
         if delay_mode != "random":
             args += ["--delay-mode", delay_mode]
         if warpgroup is not None:
@@ -1024,7 +1050,7 @@ def _targeting_args(
         args += ["--kernel-timeout-s", str(config.kernel_timeout_s)]
     if config.exit_quarantine_ns > 0:
         args += ["--exit-quarantine-ns", str(config.exit_quarantine_ns)]
-    return args + _launch_args(config)
+    return args + _platform_args(config, command=command) + _launch_args(config)
 
 
 def _late_writes(config: StressConfig, directory: str, before: set[str]) -> list[str]:
@@ -1040,6 +1066,7 @@ def reduce_args(config: StressConfig, triggering: TriggeringConfig) -> List[str]
         config,
         warpgroup=triggering.warpgroup_id,
         target=_triggering_target(triggering),
+        command="reduce",
     )
     # Reduce's per-replay outer timeout defaults to 300 s while a search runs
     # its attempts with `config.timeout` (1800 s by default): a replay killed
@@ -1837,7 +1864,7 @@ def _trial_schedule(
     every other target first.
     """
     attempts = range(config.attempts_per_delay)
-    if get_mode(config.strategy).isolates_targets:
+    if get_mode(config.strategy, config.platform).isolates_targets:
         return [
             _Trial(delay_ns, attempt, target=target)
             for target in targets
@@ -2064,7 +2091,7 @@ def _attempt_targeting(
     """The InstrumentationConfig fields that place an attempt's delays."""
     if target is None:
         return {
-            "delay_mode": get_mode(config.strategy).delay_mode,
+            "delay_mode": get_mode(config.strategy, config.platform).delay_mode,
             "delay_enable_prob": config.enable_prob,
             "delay_warpgroup_id": warpgroup,
             "delay_patterns": _delay_patterns(config),
@@ -2278,6 +2305,8 @@ def _run_attempt_in_output_dir(  # noqa: C901
                 ),
                 **_attempt_targeting(config, warpgroup=warpgroup, target=target),
                 **_launch_options(config),
+                platform=config.platform,
+                platform_options=config.platform_options,
             ),
             runner=runner or run_process_group,
         )
@@ -2307,7 +2336,7 @@ def _run_attempt_in_output_dir(  # noqa: C901
     watchdog = watchdog_terminations(instrumentation_output_dir, before=logs_before)
     fallback = (
         _blocking_fallbacks(instrumentation_output_dir, before=logs_before)
-        if get_mode(config.strategy).nonblocking_launches
+        if get_mode(config.strategy, config.platform).nonblocking_launches
         else []
     )
     hangs = 1 if watchdog else 0
@@ -2845,7 +2874,7 @@ def _run_baseline(
         # here -- including reading `delay_ladder_ns[0]`.
         return _BaselineResult(0, 0, 0, 0, 0, logs)
     delay_ns = config.delay_ladder_ns[0]
-    mode = get_mode(config.strategy)
+    mode = get_mode(config.strategy, config.platform)
     capture = (
         mode.isolates_targets
         or mode.needs_pdl
@@ -2893,6 +2922,8 @@ def _run_baseline(
                     base_env=config.base_env,
                     use_bundled_cuda_tools=config.use_bundled_cuda_tools,
                     **_launch_options(config),
+                    platform=config.platform,
+                    platform_options=config.platform_options,
                 ),
                 runner=runner or run_process_group,
             )
@@ -2996,8 +3027,11 @@ def _run_plain(
             None, _run_log(header, error="not started: the time budget ran out")
         )
     env = dict(os.environ if config.base_env is None else config.base_env)
-    # An injection inherited from the caller would instrument the run.
-    env.pop("CUDA_INJECTION64_PATH", None)
+    # An injection inherited from the caller would instrument the run, and a
+    # platform's mark would make the oracle count the run as instrumented.
+    injection = get_platform(config.platform).injection_env
+    for name in ("CUDA_INJECTION64_PATH", PLATFORM_ENV, FATAL_PATTERN_ENV, *injection):
+        env.pop(name, None)
     try:
         proc = (runner or run_process_group)(
             list(config.plain_oracle_argv),
@@ -3226,7 +3260,9 @@ def run_stress(  # noqa: C901
     hangs = 0 if resume is None else resume.hangs
     unattributed = 0 if resume is None else resume.unattributed_reproductions
     checks_pdl = (
-        baseline is None and resume is None and get_mode(config.strategy).needs_pdl
+        baseline is None
+        and resume is None
+        and get_mode(config.strategy, config.platform).needs_pdl
     )
     # The plain run's log goes into this search's log only when it ran here.
     plain_logs: List[str] = []
@@ -3296,7 +3332,7 @@ def run_stress(  # noqa: C901
     targets: List[DelayTarget] = []
     targets_total: Optional[int] = None if resume is None else resume.targets_total
     restored_targets = False
-    if get_mode(config.strategy).isolates_targets:
+    if get_mode(config.strategy, config.platform).isolates_targets:
         if resume is not None and resume.targets:
             # The checkpoint's recorded targets are the original schedule;
             # see `_restored_targets` for why they cannot be rebuilt from

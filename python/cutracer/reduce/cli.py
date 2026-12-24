@@ -10,10 +10,11 @@ import logging
 import os
 import shlex
 import sys
-from typing import NoReturn
+from typing import Any, NoReturn
 
 import click
 from cutracer.cutracer_logger import get_logger
+from cutracer.platforms import device_option, get_platform, platform_options
 from cutracer.reduce.config_mutator import DelayPoint
 from cutracer.reduce.reduce import (
     reduce_bisect,
@@ -224,6 +225,8 @@ def _run_reduction(
     is_flag=True,
     help="Skip JSON schema validation of the config file.",
 )
+@device_option()
+@platform_options("reduce")
 def reduce_command(
     config: str,
     test: str,
@@ -247,6 +250,8 @@ def reduce_command(
     confidence_runs: int,
     verbose: bool,
     no_validate_schema: bool,
+    device: str,
+    **platform_values: Any,
 ) -> None:
     """
     Reduce a delay config to the minimal race trigger.
@@ -302,6 +307,11 @@ def reduce_command(
     oracle_argv = shlex.split(test)
     if not oracle_argv:
         raise click.UsageError("--test must contain a non-empty oracle command")
+    platform = get_platform(device)
+    try:
+        settings = platform.settings("reduce", platform_values)
+    except ValueError as error:
+        raise click.UsageError(str(error)) from error
 
     # The oracle runs under this package's CUTracer runtime. It must not invoke
     # another `cutracer` binary to load the replay config.
@@ -328,6 +338,8 @@ def reduce_command(
             output_dir=os.path.dirname(os.path.abspath(minimal_config)),
             timeout=timeout,
             capture_output=not verbose,
+            platform=platform.name,
+            platform_options=settings,
         ),
     )
 

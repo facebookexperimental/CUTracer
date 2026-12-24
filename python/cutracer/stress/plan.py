@@ -207,7 +207,7 @@ def _profile(config: StressConfig) -> tuple[Any, ...]:
     placed (that is off in a control run) or how its outcome is counted."""
     return (
         _delay_patterns(config),
-        get_mode(config.strategy).nonblocking_launches,
+        get_mode(config.strategy, config.platform).nonblocking_launches,
         config.kernel_filters,
         config.exact_kernel_name,
         config.exact_kernel_checksum,
@@ -269,7 +269,7 @@ def _widen_pdl_kernel_filters(
     `_pdl_filter_token` when an event has no `mangled_name`) so `pdl` can
     instrument their stores."""
     if (
-        not get_mode(config.strategy).needs_pdl
+        not get_mode(config.strategy, config.platform).needs_pdl
         or not config.kernel_filters
         or config.exact_kernel_name is not None
         or config.exact_kernel_checksum is not None
@@ -310,7 +310,7 @@ def _pdl_check(
     control arm (`baseline` None) it waits for that arm, after it the mode
     cannot be tested.
     """
-    if not get_mode(run.mode).needs_pdl:
+    if not get_mode(run.mode, run.config.platform).needs_pdl:
         return None
     if baseline is not None and not baseline.requested:
         return (

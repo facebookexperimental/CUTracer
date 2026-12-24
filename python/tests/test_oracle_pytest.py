@@ -78,6 +78,8 @@ _FAKE_WORKER = textwrap.dedent(
                    "env": shown}, fh)
     with open(report, "w") as fh:
         json.dump(result, fh)
+    sys.stdout.write(script.get("output", ""))
+    sys.stdout.flush()
     sys.exit(result["pytest_exit"])
     """
 )
@@ -368,6 +370,44 @@ class RunOracleTest(_OracleTestCase):
         with mock.patch.object(tempfile, "tempdir", str(scratch)):
             self.assertEqual(self.fx.run(script, output_dir=None), PASSED)
         self.assertEqual(list(scratch.iterdir()), [])
+
+
+class PlatformMarkOracleTest(_OracleTestCase):
+    """A run on another platform, which the runner marks instead of injecting
+    cutracer.so."""
+
+    # How CUTracer's runner marks a run on a platform other than the default
+    # one, whose mark is CUDA_INJECTION64_PATH.
+    MARKED = {
+        "CUTRACER_INSTRUMENT": "random_delay",
+        "CUTRACER_PLATFORM": "other",
+        "CUTRACER_FATAL_PATTERN": "other-runtime: FATAL",
+    }
+
+    def test_a_marked_run_counts_as_injected(self) -> None:
+        script = {"report": _report(), "config": _config(), "launch": True}
+        self.assertEqual(self.fx.run(script, injected=False, env=self.MARKED), PASSED)
+        self.assertEqual(
+            self.fx.run(
+                script, injected=False, env=self.MARKED, plain=True, output_dir=None
+            ),
+            INCOMPLETE,
+        )
+
+    def test_a_run_its_runtime_aborted_measured_nothing(self) -> None:
+        script = {
+            "report": _report(),
+            "config": _config(),
+            "launch": True,
+            "output": "other-runtime: FATAL: cannot read config.json\n",
+        }
+        self.assertEqual(
+            self.fx.run(script, injected=False, env=self.MARKED), INCOMPLETE
+        )
+        self.assertEqual(
+            self.fx.outcome()["reason"],
+            "the other runtime aborted the run (other-runtime: FATAL)",
+        )
 
 
 class ClassifyTest(_OracleTestCase):

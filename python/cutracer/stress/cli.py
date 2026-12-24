@@ -19,6 +19,12 @@ from collections.abc import Callable, Sequence
 from typing import Any
 
 import click
+from cutracer.platforms import (
+    DEFAULT_DEVICE,
+    device_option,
+    get_platform,
+    platform_options,
+)
 from cutracer.runner import resolve_cutracer_so
 from cutracer.stress.confirm import (
     confirm_finding,
@@ -109,11 +115,13 @@ def _echo_schedule(strategy: str, targets: int, attempts: int) -> None:
     click.echo(f"{strategy}: {shape}{attempts} attempt(s) planned", err=True)
 
 
-def _parse_modes(strategy: str) -> list[str]:
-    """`all`, or comma-separated mode names, in the order they run."""
-    known = list(get_modes())
+def _parse_modes(strategy: str, device: str) -> list[str]:
+    """`all`, or comma-separated mode names of the platform `device`, in the
+    order they run."""
+    modes = get_modes(device)
+    known = list(modes)
     if strategy.strip() == STRATEGY_ALL:
-        return [mode.name for mode in get_modes().values() if mode.in_default_plan]
+        return [mode.name for mode in modes.values() if mode.in_default_plan]
     names = [name.strip() for name in strategy.split(",") if name.strip()]
     unknown = [name for name in names if name not in known]
     if not names or unknown:
@@ -157,7 +165,7 @@ def _mode_config(
 ) -> StressConfig:
     """One mode's search: its table defaults, then the shared and per-mode
     options."""
-    mode = get_mode(name)
+    mode = get_mode(name, shared.get("platform", DEFAULT_DEVICE))
     fields: dict[str, Any] = {
         "strategy": mode.name,
         "delay_ladder_ns": list(mode.delay_ladder_ns),
@@ -406,6 +414,8 @@ def _strategy_help() -> str:
     "its last thread exited is a reproduction (symptom late_write), whatever "
     "the oracle's exit code. Default: each mode's own (0 = off).",
 )
+@device_option()
+@platform_options("stress")
 @click.argument("oracle", nargs=-1, type=click.UNPROCESSED, required=True)
 def stress_command(  # noqa: C901
     strategy: str,
@@ -432,7 +442,9 @@ def stress_command(  # noqa: C901
     kernel_timeout_s: int | None,
     hang_is_bug: bool | None,
     exit_quarantine_ns: int | None,
+    device: str,
     oracle: tuple[str, ...],
+    **platform_values: Any,
 ) -> None:
     """Search for a delay config that triggers a bug.
 
@@ -457,7 +469,12 @@ def stress_command(  # noqa: C901
             f"First token of the oracle command looks like a flag: {oracle[0]!r}. "
             "Put stress options before `--` and the oracle command after it."
         )
-    modes = _parse_modes(strategy)
+    platform = get_platform(device)
+    try:
+        settings = platform.settings("stress", platform_values)
+    except ValueError as exc:
+        raise click.UsageError(str(exc)) from exc
+    modes = _parse_modes(strategy, device)
     single = modes[0] if len(modes) == 1 else None
     if warpgroup_ids and STRATEGY_RANDOM not in modes:
         raise click.UsageError("--warpgroup-ids applies to --strategy random only")
@@ -509,6 +526,8 @@ def stress_command(  # noqa: C901
         "plain_oracle_argv": plain_argv,
         "kernel_filters": kernel_filters,
         "timeout": timeout,
+        "platform": platform.name,
+        "platform_options": settings,
     }
     shared["schedule_callback"] = _echo_schedule
     if kernel_timeout_s is not None:
@@ -530,7 +549,10 @@ def stress_command(  # noqa: C901
         )
         for name in modes
     ]
-    sanitizer_so = resolve_cutracer_so(cutracer_so)
+    # Only the default platform loads cutracer.so.
+    sanitizer_so = (
+        resolve_cutracer_so(cutracer_so) if platform.name == DEFAULT_DEVICE else None
+    )
     if single is not None:
         _run_single(
             configs[0],
@@ -566,7 +588,7 @@ def _plain_line(config: StressConfig) -> str:
 
 
 def _plan_line(config: StressConfig) -> str:
-    if get_mode(config.strategy).isolates_targets:
+    if get_mode(config.strategy, config.platform).isolates_targets:
         placements = "targets"
     elif config.warpgroup_ids:
         placements = f"{len(config.warpgroup_ids)} warpgroup(s)"
@@ -585,7 +607,7 @@ def _confirm(
     result: StressResult,
     verdict: Verdict,
     *,
-    sanitizer_so: str,
+    sanitizer_so: str | None,
     deadline: float | None,
 ) -> tuple[Verdict, Confirmation | None]:
     if verdict.status != VERDICT_FINDING:
@@ -638,7 +660,7 @@ def _report_extra(
 def _run_single(
     config: StressConfig,
     *,
-    sanitizer_so: str,
+    sanitizer_so: str | None,
     confirm: bool,
     budget_s: int | None,
     output_dir: str,
@@ -657,7 +679,7 @@ def _run_single(
         result = run_stress(config, cutracer_so=sanitizer_so, deadline=deadline)
     except ValueError as exc:
         raise click.ClickException(str(exc)) from exc
-    if get_mode(config.strategy).isolates_targets:
+    if get_mode(config.strategy, config.platform).isolates_targets:
         click.echo(f"Isolated {len(result.targets)} target(s).", err=True)
     verdict, confirmation = result_verdict(result), None
     if confirm:
@@ -781,7 +803,7 @@ def _run_plan(
     configs: list[StressConfig],
     *,
     named_modes: list[str],
-    sanitizer_so: str,
+    sanitizer_so: str | None,
     confirm: bool,
     budget_s: int | None,
     stop_on_first: bool,

@@ -1,10 +1,13 @@
 # Copyright (c) Meta Platforms, Inc. and affiliates.
 
-"""The delay modes of ``cutracer stress`` and their defaults, in one table."""
+"""The delay modes of ``cutracer stress`` and their defaults, in one table per
+platform (``--device``; see ``cutracer.platforms``)."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+
+from cutracer.platforms import DEFAULT_DEVICE, get_platform
 
 # What one attempt of a mode that isolates targets stalls, with a fixed delay.
 # One CTA-local warp of one cluster rank, before the mode's delay points.
@@ -239,14 +242,20 @@ PDL = StressMode(
 # patterns would change what that mode was calibrated for. The essential points
 # of a confirmed finding (`--confirm`) name the instructions a race needed
 # delayed.
-def get_modes() -> dict[str, StressMode]:
-    """Every mode by name, in the order a multi-mode search runs them (the
-    default plan runs those `in_default_plan`)."""
+def cuda_modes() -> dict[str, StressMode]:
+    """The modes of the default platform (--device cuda), in the order a
+    multi-mode search runs them."""
     return {mode.name: mode for mode in (LDS, PDL, STS, RANDOM, ISOLATE, BAR)}
 
 
-def get_mode(name: str) -> StressMode:
-    modes = get_modes()
+def get_modes(platform: str = DEFAULT_DEVICE) -> dict[str, StressMode]:
+    """Every mode of `platform` (--device) by name, in the order a multi-mode
+    search runs them (the default plan runs those `in_default_plan`)."""
+    return get_platform(platform).stress_modes()
+
+
+def get_mode(name: str, platform: str = DEFAULT_DEVICE) -> StressMode:
+    modes = get_modes(platform)
     if name not in modes:
         raise ValueError(f"unknown stress mode {name!r}; known: {', '.join(modes)}")
     return modes[name]
