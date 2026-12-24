@@ -19,10 +19,14 @@ Schema files are located in the 'schemas/' subdirectory:
 - cuda_gdb_opcode_only.schema.json: Schema for cuda-gdb opcode_only records
 - plan_applied.schema.json, plan_observation.schema.json and
   plan_capture_completion.schema.json: Schemas for instrumentation plan captures
+
+An internal build may extend a schema with the fields that only its own
+writers emit: see `_internal_extensions`.
 """
 
 from __future__ import annotations
 
+import functools
 import sys
 from pathlib import Path
 from typing import Any
@@ -35,7 +39,69 @@ else:
     import importlib_resources as resources
 
 
+def _merge(base: Any, extension: Any) -> Any:
+    """`extension` merged into `base`: objects key by key, `enum` and
+    `required` lists united (`base`'s items first), other values replaced."""
+    if not isinstance(base, dict) or not isinstance(extension, dict):
+        return extension
+    merged = dict(base)
+    for key, value in extension.items():
+        if (
+            key in ("enum", "required")
+            and isinstance(merged.get(key), list)
+            and isinstance(value, list)
+        ):
+            merged[key] = merged[key] + [
+                item for item in value if item not in merged[key]
+            ]
+        elif key in merged:
+            merged[key] = _merge(merged[key], value)
+        else:
+            merged[key] = value
+    return merged
+
+
+@functools.lru_cache(maxsize=None)
+def _extension_directories() -> tuple[Any, ...]:
+    """The directories of the internal `cutracer.fb` package, which the
+    open-source build does not ship."""
+    try:
+        package = resources.files("cutracer.fb")
+    except ModuleNotFoundError as error:
+        # An unnamed error: a finder that hides the internal package.
+        if error.name not in (None, "cutracer.fb"):
+            raise
+        return ()
+    return tuple(
+        sorted(
+            (entry for entry in package.iterdir() if entry.is_dir()),
+            key=lambda entry: entry.name,
+        )
+    )
+
+
+def _internal_extensions(schema_name: str) -> list[dict[str, Any]]:
+    """The internal build's extensions of a schema: each
+    `cutracer/fb/<directory>/<schema_name>.schema.json`, with the fields that
+    only internal writers emit, in directory name order."""
+    extensions = []
+    for directory in _extension_directories():
+        candidate = directory.joinpath(f"{schema_name}.schema.json")
+        if candidate.is_file():
+            extensions.append(loads(candidate.read_text(encoding="utf-8")))
+    return extensions
+
+
 def _load_schema(schema_name: str) -> dict[str, Any]:
+    """Load a JSON schema from the schemas directory, with the internal
+    build's extensions merged in (see `_internal_extensions`)."""
+    schema = _load_public_schema(schema_name)
+    for extension in _internal_extensions(schema_name):
+        schema = _merge(schema, extension)
+    return schema
+
+
+def _load_public_schema(schema_name: str) -> dict[str, Any]:
     """
     Load a JSON schema from the schemas directory.
 

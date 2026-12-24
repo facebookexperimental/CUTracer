@@ -5,9 +5,14 @@ Unit tests for JSON schema definitions.
 """
 
 import json
+import os
+import tempfile
 import unittest
+from pathlib import Path
+from unittest import mock
 
 import jsonschema
+from cutracer.validation import schema_loader
 from cutracer.validation.schema_loader import (
     DEBUGGER_OPCODE_ONLY_SCHEMA,
     DELAY_CONFIG_SCHEMA,
@@ -470,6 +475,11 @@ class DelayConfigSchemaTest(unittest.TestCase):
         }
         jsonschema.validate(valid_config, DELAY_CONFIG_SCHEMA)
 
+    def test_unknown_backend_fails(self):
+        config = {"version": "1.0", "backend": "other", "delay_ns": 1, "kernels": {}}
+        with self.assertRaises(jsonschema.ValidationError):
+            jsonschema.validate(config, DELAY_CONFIG_SCHEMA)
+
     def test_missing_required_field_fails(self):
         """Test that missing required fields fail validation."""
         # Missing version
@@ -559,6 +569,47 @@ class PlanCaptureSchemaTest(unittest.TestCase):
         self.assert_invalid(applied)
         point["observations"] = [{"kind": "branch_trace"}]
         self.assert_invalid(applied)
+
+
+class SchemaExtensionTest(unittest.TestCase):
+    """An internal build's extensions of a schema (`schema_loader`)."""
+
+    def test_an_extension_adds_fields_and_enum_values(self):
+        merged = schema_loader._merge(
+            {"required": ["a"], "properties": {"kind": {"enum": ["x"], "type": "string"}}},
+            {"required": ["b"], "properties": {"kind": {"enum": ["y", "x"]},
+                                                "more": {"type": "integer"}}},
+        )  # fmt: skip
+        self.assertEqual(
+            merged,
+            {
+                "required": ["a", "b"],
+                "properties": {
+                    "kind": {"enum": ["x", "y"], "type": "string"},
+                    "more": {"type": "integer"},
+                },
+            },
+        )
+
+    def test_the_internal_build_merges_its_extensions(self):
+        with tempfile.TemporaryDirectory() as root:
+            extension = os.path.join(root, "extra")
+            os.mkdir(extension)
+            os.mkdir(os.path.join(root, "unrelated"))
+            with open(os.path.join(extension, "delay_config.schema.json"), "w") as out:
+                json.dump({"properties": {"extra": {"type": "integer"}}}, out)
+            with mock.patch.object(
+                schema_loader,
+                "_extension_directories",
+                return_value=(Path(extension), Path(root, "unrelated")),
+            ):
+                schema = schema_loader._load_schema("delay_config")
+        config = {"version": "1.0", "delay_ns": 1, "kernels": {}, "extra": 3}
+        jsonschema.validate(config, schema)
+        with self.assertRaises(jsonschema.ValidationError):
+            jsonschema.validate(
+                config, schema_loader._load_public_schema("delay_config")
+            )
 
 
 if __name__ == "__main__":

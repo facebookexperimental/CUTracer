@@ -79,6 +79,17 @@ TEST_F(DelayConfigFileTest, ReplacesTheFileOfAnotherRun) {
   EXPECT_EQ(read(dump), other_delay);
 }
 
+TEST_F(DelayConfigFileTest, ReplacesTheFileOfARunWithOtherPatterns) {
+  const auto dump = path("delay.json");
+  json first = config(7, {"a"});
+  first["delay_patterns"] = "LDS";
+  json second = config(7, {"b"});
+  second["delay_patterns"] = "STS";
+  ASSERT_EQ(cutracer::merge_delay_config_file(dump, first), "");
+  ASSERT_EQ(cutracer::merge_delay_config_file(dump, second), "");
+  EXPECT_EQ(read(dump), second);
+}
+
 TEST_F(DelayConfigFileTest, ConfigWithoutKernelsLeavesAnExistingFile) {
   const auto dump = path("delay.json");
   ASSERT_EQ(cutracer::merge_delay_config_file(dump, config(7, {"a"})), "");

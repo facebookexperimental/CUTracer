@@ -50,9 +50,15 @@ std::string errno_message(const std::string& what, const std::string& path) {
 }
 
 bool same_run(const json& existing, const json& config) {
-  return existing.is_object() && existing.value("version", json()) == config.value("version", json()) &&
-         existing.value("seed", json()) == config.value("seed", json()) &&
-         existing.value("delay_ns", json()) == config.value("delay_ns", json());
+  if (!existing.is_object()) {
+    return false;
+  }
+  for (const char* field : {"version", "seed", "delay_ns", "backend", "delay_patterns"}) {
+    if (existing.value(field, json()) != config.value(field, json())) {
+      return false;
+    }
+  }
+  return true;
 }
 
 json same_run_kernels(const std::string& path, const json& config) {

@@ -17,6 +17,15 @@
       "minimum": 0,
       "description": "Default delay value in nanoseconds used during instrumentation"
     },
+    "backend": {
+      "type": "string",
+      "enum": ["nvbit"],
+      "description": "Instrumentation backend that wrote the config (nvbit when absent)"
+    },
+    "delay_patterns": {
+      "type": "string",
+      "description": "Delay patterns of the run (CUTRACER_DELAY_PATTERNS), when its writer records them; a replay must use the same patterns"
+    },
     "seed": {
       "type": "integer",
       "minimum": 0,
