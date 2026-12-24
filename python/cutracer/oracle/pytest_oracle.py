@@ -68,6 +68,10 @@ from typing import Any, Callable, Dict, FrozenSet, List, Optional, Sequence, Uni
 REPRODUCED = 0
 PASSED = 1
 INCOMPLETE = 2
+# How a runner that names a file in ORACLE_PROTOCOL_ENV learns that the oracle
+# exits by the contract above: the oracle appends ORACLE_PROTOCOL to the file.
+ORACLE_PROTOCOL_ENV = "CUTRACER_ORACLE_PROTOCOL"
+ORACLE_PROTOCOL = "cutracer-v1"
 # `--numerics record` exits: a usable golden, or one whose plain runs changed
 # by a large amount (INCOMPLETE when it wrote none).
 GOLDEN_RECORDED = 0
@@ -369,29 +373,68 @@ def kernel_launches(paths: Sequence[Path]) -> List[Dict[str, Any]]:
     return events
 
 
+def _turns_a_point_on(entry: Dict[str, Any]) -> bool:
+    return any(
+        isinstance(point, dict) and point.get("on")
+        for point in entry.get("instrumentation_points", {}).values()
+    )
+
+
+def _launch_ran_its_config(
+    event: Dict[str, Any], entry: Dict[str, Any], replay: bool
+) -> bool:
+    """Whether a launch ran the delays its config entry asks for. A launch event
+    that reports its delay table (a runtime that applies replay configs to a
+    prebuilt build writes one) must show the table applied if the run asked for
+    a replay (`replay`; the event's own `replay` only says whether the runtime
+    got one), and a point on if the entry has one."""
+    table = event.get("delay_table")
+    if not isinstance(table, dict):
+        return True
+    if replay and not table.get("applied"):
+        return False
+    return not _turns_a_point_on(entry) or int(table.get("bits_on", 0)) > 0
+
+
 def covered(
-    config: Dict[str, Any], launches: List[Dict[str, Any]], kernels: Optional[str]
+    config: Dict[str, Any],
+    launches: List[Dict[str, Any]],
+    kernels: Optional[str],
+    replay: bool = False,
 ) -> bool:
     """Whether a launched kernel of interest has delay points in the config.
 
     Both are needed: the config lists every instrumented kernel (launched or
     not), and launch events also list kernels the filter left out. Launches
     match config entries by checksum (a config may record the mangled name
-    where launch events record the demangled one); `kernels` matches either
-    name.
+    where launch events record the demangled one); an entry without one
+    matches nothing. `kernels` matches either name. A launch that reports its
+    delay table must have run its config (`_launch_ran_its_config`; `replay`:
+    the run asked for a replay). A config that turns a point on is covered only
+    by a launch of a kernel whose entry turns one on; any listed kernel covers
+    a config with every point off (a control run).
     """
-    for entry in config.get("kernels", {}).values():
-        if not isinstance(entry, dict) or not entry.get("instrumentation_points"):
+    entries = [
+        entry
+        for entry in config.get("kernels", {}).values()
+        if isinstance(entry, dict) and entry.get("instrumentation_points")
+    ]
+    if any(_turns_a_point_on(entry) for entry in entries):
+        entries = [entry for entry in entries if _turns_a_point_on(entry)]
+    for entry in entries:
+        checksum = str(entry.get("kernel_checksum") or "")
+        if not checksum:
             continue
-        checksum = str(entry.get("kernel_checksum"))
         for event in launches:
             names = (
                 str(entry.get("kernel_name", "")),
                 str(event.get("kernel_name", "")),
                 str(event.get("mangled_name", "")),
             )
-            if str(event.get("kernel_checksum")) == checksum and any(
-                _matches(name, kernels) for name in names
+            if (
+                str(event.get("kernel_checksum")) == checksum
+                and any(_matches(name, kernels) for name in names)
+                and _launch_ran_its_config(event, entry, replay)
             ):
                 return True
     return False
@@ -511,20 +554,23 @@ def _check_coverage(
     events_dir: Path,
     events_before: set[Path],
     kernels: Optional[str],
+    replay: Optional[str],
 ) -> tuple[bool, Optional[str]]:
     """Whether a launched kernel of interest has delay points in the attempt's
-    delay config; the reason when it does not."""
+    delay config (`replay`: the replay the run asked for, if any); the reason
+    when it does not."""
     if not evidence.is_file():
         return False, "CUTracer wrote no delay config"
     config = json.loads(evidence.read_text())
     launches = kernel_launches(sorted(_event_files(events_dir) - events_before))
-    if covered(config, launches, kernels):
+    if covered(config, launches, kernels, replay=bool(replay)):
         return True, None
     matching = f" matching {kernels!r}" if kernels else ""
-    return (
-        False,
-        f"no launched kernel{matching} has delay points in CUTracer's delay config",
-    )
+    reason = f"no launched kernel{matching} has delay points in CUTracer's delay config"
+    tables = [event.get("delay_table") for event in launches]
+    if replay and any(isinstance(t, dict) and not t.get("applied") for t in tables):
+        reason += "; a launch reports that its runtime did not apply the replay"
+    return False, reason
 
 
 def _finish_attempt(
@@ -1451,7 +1497,7 @@ def _run_pytest(  # noqa: C901
             )
         if not options.plain:
             coverage, failure = _check_coverage(
-                evidence, events_dir, events_before, options.kernels
+                evidence, events_dir, events_before, options.kernels, replay
             )
             outcome["coverage"] = coverage
             if failure is not None:
@@ -1593,7 +1639,7 @@ def _run_cmd(  # noqa: C901
         outcome["signature"] = sig
         if not options.plain:
             coverage, failure = _check_coverage(
-                evidence, events_dir, events_before, options.kernels
+                evidence, events_dir, events_before, options.kernels, replay
             )
             outcome["coverage"] = coverage
             if failure is not None:
@@ -2038,7 +2084,25 @@ def build_cmd_parser(prog: Optional[str] = None) -> argparse.ArgumentParser:
     return parser
 
 
+def _declare_protocol() -> None:
+    """Append ORACLE_PROTOCOL to the file ORACLE_PROTOCOL_ENV names, if any.
+    The variable is removed first, so that only this oracle declares: not the
+    command it runs, its pytest worker or an oracle nested in either."""
+    path = os.environ.pop(ORACLE_PROTOCOL_ENV, None)
+    if not path:
+        return
+    try:
+        with open(path, "a") as declaration:
+            declaration.write(ORACLE_PROTOCOL + "\n")
+    except OSError as error:
+        print(
+            f"cutracer oracle: cannot declare {ORACLE_PROTOCOL}: {error}",
+            file=sys.stderr,
+        )
+
+
 def main_cmd(argv: Optional[Sequence[str]] = None, prog: Optional[str] = None) -> int:
+    _declare_protocol()
     given = list(sys.argv[1:]) if argv is None else list(argv)
     command: List[str] = []
     if "--" in given:
@@ -2080,6 +2144,7 @@ def main(argv: Optional[Sequence[str]] = None, prog: Optional[str] = None) -> in
     argv = list(sys.argv[1:]) if argv is None else list(argv)
     if argv[:1] == ["cmd"]:
         return main_cmd(argv[1:], prog=prog)
+    _declare_protocol()
     parser = build_parser(prog)
     args = parser.parse_args(argv)
     if args.test_failures and args.assertion_site:

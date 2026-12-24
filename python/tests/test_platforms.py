@@ -355,7 +355,9 @@ class StressTest(unittest.TestCase):
                 base_env=inherited,
             )
             _run_plain(search, runner=run)
-        self.assertEqual(envs, [{"PATH": "/usr/bin"}])
+        self.assertEqual(
+            envs, [{"PATH": "/usr/bin", "CUTRACER_ORACLE_PROTOCOL": mock.ANY}]
+        )
 
     def test_a_search_validates_against_its_platform(self) -> None:
         def refuse(search: StressConfig) -> None:

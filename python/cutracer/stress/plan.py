@@ -20,6 +20,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Collection, Dict, List, Optional, Sequence
 
+from cutracer.platforms import get_platform
 from cutracer.runner import RunTarget
 from cutracer.stress.modes import get_mode, ISOLATE_BY_BARRIER, ISOLATE_BY_WARP
 from cutracer.stress.stress import (
@@ -335,9 +336,10 @@ def _pdl_check(
 def _record_pdl_check(
     run: ModeRun, check: tuple[str, str], named: Collection[str]
 ) -> None:
-    """Record a `_pdl_check` outcome on `run`. A mode the plan cannot test is
-    not run, which makes the plan incomplete, when the user named it;
-    otherwise it is skipped as a coverage gap, which a clean verdict names."""
+    """Record a `_pdl_check` outcome (or a platform's `mode_gap`) on `run`. A
+    mode the plan cannot test is not run, which makes the plan incomplete, when
+    the user named it; otherwise it is skipped as a coverage gap, which a clean
+    verdict names."""
     run.status, run.reason = check
     if run.status == MODE_NOT_RUN and run.mode not in named:
         run.status, run.coverage_gap = MODE_SKIPPED, True
@@ -517,7 +519,8 @@ def run_stress_plan(  # noqa: C901
     `configs`) has it, so the plan is incomplete, and otherwise skipped as a
     coverage gap. With `stop_on_first`, the modes after the first one that
     reproduces do not run. No run starts with less than `MIN_RUN_BUDGET_S` of
-    `budget_s` left.
+    `budget_s` left. A mode its platform cannot test (`Platform.mode_gap`) is
+    one the plan cannot test, before its control arm runs.
     """
     if not configs:
         raise ValueError("a stress plan needs at least one mode")
@@ -552,6 +555,10 @@ def run_stress_plan(  # noqa: C901
     for run in runs:
         if stopped is not None:
             run.reason = stopped
+            continue
+        gap = get_platform(run.config.platform).mode_gap(run.config)
+        if gap is not None:
+            _record_pdl_check(run, (MODE_NOT_RUN, gap), named)
             continue
         profile = _profile(run.config)
         scope = _launch_scope(run.config)

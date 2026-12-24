@@ -391,8 +391,10 @@ def _strategy_help(device: str = DEFAULT_DEVICE) -> str:
     "--not-interesting-exit-codes",
     default="",
     help="Comma-separated oracle exit codes meaning 'ran, did not reproduce'. "
-    "Other non-zero codes count as infra errors. Empty: any non-zero is a "
-    "clean non-reproduction.",
+    "Other non-zero codes count as infra errors. Empty: 1 for `cutracer oracle` "
+    "and exported oracles, any non-zero for other commands. A wrapper that drops "
+    "CUTRACER_ORACLE_PROTOCOL before it starts such an oracle gets the rule for "
+    "other commands: forward that variable, or pass 1 here.",
 )
 @click.option("-k", "--kernel-filters", default=None, help="Kernel name filter.")
 @click.option(

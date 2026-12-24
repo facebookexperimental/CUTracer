@@ -48,6 +48,10 @@ def _no_args(
     return []
 
 
+def _same_run(run: Any, *, scratch_dir: str) -> Any:
+    return run
+
+
 @dataclass(frozen=True)
 class Platform:
     """One value of --device. Only `name`, `summary` and `build_env` are
@@ -74,8 +78,15 @@ class Platform:
     settings: Callable[[str, Mapping[str, Any]], Settings] = _no_settings
     # Refuses a `cutracer.stress.stress.StressConfig` it cannot run (ValueError).
     validate_search: Callable[[Any], None] = _ignore
+    # (search) -> why the platform cannot test the mode of a valid
+    # `StressConfig`, or None. A multi-mode search skips that mode as a coverage
+    # gap (or reports it not run, if the user named it) instead of failing.
+    mode_gap: Callable[[Any], str | None] = _ignore
     # The stress modes by name, in the order a search runs them.
     stress_modes: Callable[[], dict[str, Any]] = _no_modes
+    # (run, *, scratch_dir) -> the `InstrumentationConfig` one stress run uses
+    # (for example with a delay config written for that run, in scratch_dir).
+    prepare_run: Callable[..., Any] = _same_run
     # (settings as a dict, *, command, output_dir) -> the options a printed
     # `cutracer trace` (command "trace") or `cutracer reduce` line needs.
     replay_args: Callable[..., list[str]] = _no_args

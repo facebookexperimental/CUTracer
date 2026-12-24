@@ -34,6 +34,7 @@ from dataclasses import dataclass, field
 from typing import (
     Any,
     Callable,
+    Collection,
     Dict,
     Iterator,
     List,
@@ -86,6 +87,12 @@ MAX_REJECTED_CONFIGS = _MAX_REJECTED_CONFIGS
 _DEFAULT_NO_DATA_TIMEOUT_S = 15
 # A run is not started with less time than this left before a deadline.
 MIN_RUN_BUDGET_S = 30
+# An oracle that exits by CUTracer's contract (0 reproduced, 1 passed, 2
+# measured nothing: `cutracer oracle cmd|pytest` and exported oracles) appends
+# ORACLE_PROTOCOL to the file each run names in ORACLE_PROTOCOL_ENV
+# (cutracer/oracle/pytest_oracle.py, which cannot import this module).
+ORACLE_PROTOCOL_ENV = "CUTRACER_ORACLE_PROTOCOL"
+ORACLE_PROTOCOL = "cutracer-v1"
 
 # What the oracle observed in a reproduced attempt.
 SYMPTOM_FAILURE = "failure"
@@ -344,8 +351,9 @@ class StressConfig:
     attempts_per_delay: int = 3
     stop_on_first: bool = True
     # Non-zero oracle exit codes that mean "ran, but did not reproduce". Other
-    # non-zero codes are treated as infra errors. Empty => any non-zero code is
-    # a clean "did not reproduce" (the standalone default; the service pins [1]).
+    # non-zero codes are treated as infra errors. Empty => 1 from an oracle that
+    # declares ORACLE_PROTOCOL, any non-zero code from one that does not (the
+    # standalone default; the service pins [1]).
     not_interesting_exit_codes: List[int] = field(default_factory=list)
     kernel_filters: Optional[str] = None
     # Control runs performed BEFORE the search, with injection instrumented but
@@ -899,6 +907,66 @@ def _delay_patterns(config: StressConfig) -> Optional[str]:
     )
 
 
+def _run_declaring(
+    run: Callable[[str], subprocess.CompletedProcess[str]],
+) -> tuple[subprocess.CompletedProcess[str], bool]:
+    """`run(path)`, which names a new empty file `path` to its oracle in
+    ORACLE_PROTOCOL_ENV, and whether the oracle declared ORACLE_PROTOCOL in it
+    (read through this process's own descriptor, also if the run removed it)."""
+    descriptor, path = tempfile.mkstemp(prefix="cutracer_oracle_protocol_")
+    with os.fdopen(descriptor, errors="replace") as declaration:
+        try:
+            proc = run(path)
+            return proc, ORACLE_PROTOCOL in declaration.read().split()
+        finally:
+            _unlink(path)
+
+
+def _passes(config: StressConfig, returncode: Optional[int], declared: bool) -> bool:
+    """Whether a non-zero oracle exit means "ran, did not reproduce": one of
+    `config.not_interesting_exit_codes`; without them, 1 from an oracle that
+    declared ORACLE_PROTOCOL (its 2 means it measured nothing), and any code
+    from one that did not."""
+    codes = config.not_interesting_exit_codes or ([1] if declared else [])
+    return not codes or returncode in codes
+
+
+def _run_target(
+    config: StressConfig,
+    run: InstrumentationConfig,
+    *,
+    scratch_dir: str,
+    runner: Optional[RunTarget] = None,
+) -> tuple[subprocess.CompletedProcess[str], Optional[str], bool]:
+    """Run the search's oracle under `run`, which the search's platform may
+    prepare first (files it needs go to `scratch_dir`). Also returns why the
+    run did not show that it ran the delay config the platform wrote for it,
+    or None (also when the platform wrote none): that file shows what the run
+    asked for, only the run's launch events what ran (`_config_evidence_error`);
+    and whether the oracle declared ORACLE_PROTOCOL (`_run_declaring`).
+    """
+    prepared = get_platform(config.platform).prepare_run(run, scratch_dir=scratch_dir)
+    written = prepared.delay_load_path
+    turned_on = (
+        _kernels_turned_on(written)
+        if written and written != run.delay_load_path
+        else None
+    )
+    before = _event_file_stamps(prepared.output_dir)
+    env = os.environ if prepared.base_env is None else prepared.base_env
+    proc, declared = _run_declaring(
+        lambda path: run_instrumented_target(
+            config.oracle_argv,
+            dataclasses.replace(prepared, base_env={**env, ORACLE_PROTOCOL_ENV: path}),
+            runner=runner or run_process_group,
+        )
+    )
+    if turned_on is None:
+        return proc, None, declared
+    evidence_error = _config_evidence_error(turned_on, prepared.output_dir, before)
+    return proc, evidence_error, declared
+
+
 def _isolate_by(config: StressConfig) -> Optional[str]:
     """What each attempt of `config`'s search stalls (`ISOLATE_KINDS`); None
     for a mode that does not isolate targets."""
@@ -1096,9 +1164,108 @@ class _LaunchGeometry:
         )
 
 
-def _kernel_launch_event_files(output_dir: str) -> List[List[Dict[str, Any]]]:
+def _event_file_stamps(output_dir: Optional[str]) -> Dict[str, tuple[int, int]]:
+    """The (mtime, size) of each kernel-events file in `output_dir`, by name."""
+    stamps: Dict[str, tuple[int, int]] = {}
+    if not output_dir:
+        return stamps
+    try:
+        names = os.listdir(output_dir)
+    except OSError:
+        return stamps
+    for name in names:
+        if name.startswith("cutracer_kernel_events_") and name.endswith(".ndjson"):
+            try:
+                stat = os.stat(os.path.join(output_dir, name))
+            except OSError:
+                continue
+            stamps[name] = (stat.st_mtime_ns, stat.st_size)
+    return stamps
+
+
+def _kernels_turned_on(config_path: str) -> Dict[str, bool]:
+    """Whether each kernel a delay config lists (by checksum; an entry without
+    one is left out) has a point on."""
+    try:
+        with open(config_path) as source:
+            kernels = json.load(source).get("kernels", {})
+        return {
+            kernel["kernel_checksum"]: any(
+                isinstance(point, dict) and point.get("on") is True
+                for point in (kernel.get("instrumentation_points") or {}).values()
+            )
+            for kernel in kernels.values()
+            if isinstance(kernel, dict)
+            and isinstance(kernel.get("kernel_checksum"), str)
+            and kernel["kernel_checksum"]
+        }
+    except (AttributeError, OSError, UnicodeError, json.JSONDecodeError):
+        return {}
+
+
+def _ran_its_table(event: Mapping[str, Any]) -> bool:
+    """Whether a launch ran its attempt's delays: an event without a
+    `delay_table` counts (from a runtime that does not report one); one with it
+    must show a replayed table applied, with a point on."""
+    table = event.get("delay_table")
+    if not isinstance(table, dict):
+        return True
+    if table.get("replay") and not table.get("applied"):
+        return False
+    bits_on = table.get("bits_on")
+    return type(bits_on) is int and bits_on > 0
+
+
+def _config_evidence_error(
+    turned_on: Mapping[str, bool],
+    output_dir: Optional[str],
+    before: Mapping[str, tuple[int, int]],
+) -> Optional[str]:
+    """Why no launch of a run shows that it ran a delay config written for it;
+    None if one does. The run's launch events (in kernel-events files new or
+    changed since `before`, `_event_file_stamps`) need a launch of a kernel the
+    config lists (`turned_on`, `_kernels_turned_on`) whose table the runtime
+    applied, and, when the config turns a point on, of a kernel with a point on
+    that ran its table (`_ran_its_table`)."""
+    delays = any(turned_on.values())
+    fresh = [
+        name
+        for name, stamp in _event_file_stamps(output_dir).items()
+        if before.get(name) != stamp
+    ]
+    events = [
+        event
+        for launches in (
+            _kernel_launch_event_files(output_dir, fresh) if output_dir else []
+        )
+        for event in launches
+    ]
+    for event in events:
+        checksum = event.get("kernel_checksum")
+        if not isinstance(checksum, str) or checksum not in turned_on:
+            continue
+        if delays and not turned_on[checksum]:
+            continue
+        table = event.get("delay_table")
+        if (
+            isinstance(table, dict)
+            and table.get("applied")
+            and (not delays or _ran_its_table(event))
+        ):
+            return None
+    return (
+        f"no launch ran the delay config written for the run ({len(events)} launch "
+        "event(s)): the target is not the build the config was written for, or "
+        "its runtime did not apply the config to a launched kernel"
+    )
+
+
+def _kernel_launch_event_files(
+    output_dir: str, only: Optional[Collection[str]] = None
+) -> List[List[Dict[str, Any]]]:
     """The readable `kernel_launch` events of a run, one list per kernel-events
-    file (one file per process, in launch order)."""
+    file (one file per process, in launch order); only the files named in
+    `only`, if given."""
     files: List[List[Dict[str, Any]]] = []
     try:
         names = sorted(os.listdir(output_dir))
@@ -1108,6 +1275,8 @@ def _kernel_launch_event_files(output_dir: str) -> List[List[Dict[str, Any]]]:
         if not name.startswith("cutracer_kernel_events_") or not name.endswith(
             ".ndjson"
         ):
+            continue
+        if only is not None and name not in only:
             continue
         events: List[Dict[str, Any]] = []
         try:
@@ -2030,6 +2199,7 @@ def _validate_target_launch(  # noqa: C901
     """
     kernel_checksums = {checksum for _name, checksum in kernel_identities}
     matched_launch = False
+    unapplied_launch = False
     matched_without_cluster = False
     multi_cta_without_warp = False
     try:
@@ -2055,6 +2225,10 @@ def _validate_target_launch(  # noqa: C901
                         or event.get("type") != "kernel_launch"
                         or event.get("kernel_checksum") not in kernel_checksums
                     ):
+                        continue
+                    if not _ran_its_table(event):
+                        # The attempt delayed nothing in this launch.
+                        unapplied_launch = True
                         continue
                     matched_launch = True
                     block_warps = _block_warps(event)
@@ -2084,6 +2258,8 @@ def _validate_target_launch(  # noqa: C901
         )
     if matched_launch:
         return f"{label} has no live warp in the matching kernel launch"
+    if unapplied_launch:
+        return f"no matching kernel launch ran the attempt's delay table for {label}"
     return f"no matching kernel launch evidence was recorded for {label} targeting"
 
 
@@ -2272,14 +2448,16 @@ def _run_attempt_in_output_dir(  # noqa: C901
     replays = _replays_a_config(target)
     logs_before = main_logs(instrumentation_output_dir)
     proc: Optional[subprocess.CompletedProcess[str]] = None
+    evidence_error: Optional[str] = None
+    declared = False
     timeout_error = ""
     timeout_output: tuple[str | bytes | None, ...] = ()
     try:
         if replays:
             assert target is not None and target.barrier is not None
             _write_barrier_config(config_path, target.barrier, delay_ns, binaries)
-        proc = run_instrumented_target(
-            config.oracle_argv,
+        proc, evidence_error, declared = _run_target(
+            config,
             InstrumentationConfig(
                 cutracer_so=cutracer_so,
                 instrument="random_delay",
@@ -2313,7 +2491,8 @@ def _run_attempt_in_output_dir(  # noqa: C901
                 platform=config.platform,
                 platform_options=config.platform_options,
             ),
-            runner=runner or run_process_group,
+            scratch_dir=config.output_dir,
+            runner=runner,
         )
     except subprocess.TimeoutExpired as exc:
         timeout_error = f"timed out: {exc}"
@@ -2392,6 +2571,18 @@ def _run_attempt_in_output_dir(  # noqa: C901
     if returncode is None and not hung and not late_writes:
         _unlink(config_path)
         return _AttemptResult(0, 0, 0, None, log, timed_out=1, hangs=hangs)
+    if evidence_error is not None:
+        # Neither clean nor a finding: the delays it asked for did not run.
+        rejected = _preserve_rejected_config(config_path)
+        return _AttemptResult(
+            0,
+            0,
+            1,
+            None,
+            log + f"\n--- error ---\n{evidence_error}",
+            rejected_config_path=rejected,
+            hangs=hangs,
+        )
 
     is_interesting = hung or bool(late_writes) or returncode == 0
     launches = (
@@ -2446,18 +2637,17 @@ def _run_attempt_in_output_dir(  # noqa: C901
                 rejected_config_path=rejected,
                 hangs=hangs,
             )
-    is_clean = not is_interesting and (
-        not config.not_interesting_exit_codes
-        or returncode in config.not_interesting_exit_codes
-    )
+    is_clean = not is_interesting and _passes(config, returncode, declared)
     if not is_interesting and not is_clean:
         rejected = _preserve_rejected_config(config_path)
+        protocol = f" (the oracle declared {ORACLE_PROTOCOL})" if declared else ""
         return _AttemptResult(
             0,
             0,
             1,
             None,
-            log + f"\n--- error ---\nunexpected oracle returncode {returncode}",
+            log
+            + f"\n--- error ---\nunexpected oracle returncode {returncode}{protocol}",
             rejected_config_path=rejected,
             hangs=hangs,
         )
@@ -2720,8 +2910,9 @@ class _BaselineRun:
     """One control run: the oracle's exit code (None when the run timed out),
     whether CUTracer's watchdog ended a hung kernel in it, whether its exit
     quarantine saw a late write, whether CUTracer could not overlap its
-    launches although the mode asked for it, and its PDL launches (recorded
-    with `_BaselineResult.geometries`)."""
+    launches although the mode asked for it, its PDL launches (recorded
+    with `_BaselineResult.geometries`), and whether its oracle declared
+    ORACLE_PROTOCOL."""
 
     returncode: Optional[int]
     hung: bool
@@ -2729,6 +2920,7 @@ class _BaselineRun:
     infra_error: bool = False
     blocking: bool = False
     pdl: _PdlEvidence = field(default_factory=_PdlEvidence)
+    declared: bool = False
 
 
 @dataclass(frozen=True)
@@ -2777,7 +2969,8 @@ def _control_outcome(config: StressConfig, run: _BaselineRun) -> str:
         # Its launches did not overlap, unlike those of the mode's attempts.
         return _CONTROL_INFRA_ERROR
     if run.infra_error:
-        # CUTracer's exit quarantine failed in the run.
+        # CUTracer's exit quarantine failed in the run, or the run did not show
+        # that it ran the delay config written for it.
         return _CONTROL_INFRA_ERROR
     if (run.hung and config.hang_is_bug) or run.late_write:
         # The target hangs, or writes a finished CTA, without injected delay.
@@ -2786,10 +2979,7 @@ def _control_outcome(config: StressConfig, run: _BaselineRun) -> str:
         return _CONTROL_TIMED_OUT
     if run.returncode == 0:
         return _CONTROL_REPRODUCED
-    if (
-        not config.not_interesting_exit_codes
-        or run.returncode in config.not_interesting_exit_codes
-    ):
+    if _passes(config, run.returncode, run.declared):
         return _CONTROL_COMPLETED
     # Same rule as the search arm: an exit code the oracle contract does not
     # cover means the control run did not measure anything.
@@ -2900,11 +3090,13 @@ def _run_baseline(
         dump_path = os.path.join(run_dir, "delay_config.json") if capture else None
         logs_before = main_logs(run_dir)
         proc: Optional[subprocess.CompletedProcess[str]] = None
+        evidence_error: Optional[str] = None
+        declared = False
         error = "baseline (injection disabled)"
         timeout_output: tuple[str | bytes | None, ...] = ()
         try:
-            proc = run_instrumented_target(
-                config.oracle_argv,
+            proc, evidence_error, declared = _run_target(
+                config,
                 InstrumentationConfig(
                     cutracer_so=cutracer_so,
                     instrument="random_delay",
@@ -2930,7 +3122,8 @@ def _run_baseline(
                     platform=config.platform,
                     platform_options=config.platform_options,
                 ),
-                runner=runner or run_process_group,
+                scratch_dir=run_dir,
+                runner=runner,
             )
         except subprocess.TimeoutExpired as exc:
             error = f"baseline timed out: {exc}"
@@ -2942,6 +3135,8 @@ def _run_baseline(
         )
         if fatal:
             error += "\n" + fatal[0]
+        if evidence_error is not None:
+            error += "\n" + evidence_error
         watchdog = watchdog_terminations(run_dir, before=logs_before)
         late_writes = _late_writes(config, run_dir, logs_before)
         fallback = (
@@ -2980,9 +3175,10 @@ def _run_baseline(
                 None if proc is None else proc.returncode,
                 bool(watchdog),
                 late_write=bool(late_writes),
-                infra_error=bool(fatal),
+                infra_error=bool(fatal) or evidence_error is not None,
                 blocking=bool(fallback),
                 pdl=pdl,
+                declared=declared,
             )
         )
     return _baseline_from_runs(
@@ -2998,10 +3194,11 @@ def _run_baseline(
 @dataclass(frozen=True)
 class _PlainRun:
     """The plain oracle's one run: its exit code (None when it timed out or
-    did not start) and its log."""
+    did not start), its log, and whether it declared ORACLE_PROTOCOL."""
 
     returncode: Optional[int]
     log: str
+    declared: bool = False
 
 
 def _plain_outcome(config: StressConfig, run: Optional[_PlainRun]) -> Optional[str]:
@@ -3010,7 +3207,8 @@ def _plain_outcome(config: StressConfig, run: Optional[_PlainRun]) -> Optional[s
     end a hang in it."""
     if run is None:
         return None
-    return _control_outcome(config, _BaselineRun(run.returncode, hung=False))
+    plain = _BaselineRun(run.returncode, hung=False, declared=run.declared)
+    return _control_outcome(config, plain)
 
 
 def _run_plain(
@@ -3037,15 +3235,18 @@ def _run_plain(
     injection = get_platform(config.platform).injection_env
     for name in ("CUDA_INJECTION64_PATH", PLATFORM_ENV, FATAL_PATTERN_ENV, *injection):
         env.pop(name, None)
+    argv = list(config.plain_oracle_argv)
     try:
-        proc = (runner or run_process_group)(
-            list(config.plain_oracle_argv),
-            env=env,
-            cwd=config.cwd,
-            timeout=_run_timeout(config, remaining),
-            capture_output=True,
-            text=True,
-            check=False,
+        proc, declared = _run_declaring(
+            lambda path: (runner or run_process_group)(
+                argv,
+                env={**env, ORACLE_PROTOCOL_ENV: path},
+                cwd=config.cwd,
+                timeout=_run_timeout(config, remaining),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
         )
     except subprocess.TimeoutExpired as exc:
         return _PlainRun(None, _run_log(header, error=f"timed out: {exc}"))
@@ -3055,7 +3256,7 @@ def _run_plain(
         stdout=proc.stdout or "",
         stderr=proc.stderr or "",
     )
-    return _PlainRun(proc.returncode, log)
+    return _PlainRun(proc.returncode, log, declared)
 
 
 def _attribution(
@@ -3254,8 +3455,12 @@ def run_stress(  # noqa: C901
 
     A mode that needs PDL launches raises ValueError when its own control arm
     shows that no launch uses PDL, or that none can be tested under the kernel
-    filter; a plan holds such a mode back before it gets here.
+    filter; a plan holds such a mode back before it gets here. So does a mode
+    its platform cannot test (`Platform.mode_gap`), before anything runs.
     """
+    gap = get_platform(config.platform).mode_gap(config)
+    if gap is not None:
+        raise ValueError(f"the {config.strategy} mode cannot be tested: {gap}")
     os.makedirs(config.output_dir, exist_ok=True)
     resume = config.resume_result
     completed = 0 if resume is None else resume.completed_trials

@@ -557,6 +557,77 @@ class CoverageTest(_OracleTestCase):
         self.assertTrue(covered(self.config(), [self.launch()], None))
         self.assertFalse(covered(self.config(), [self.launch()], "other_kernel"))
 
+    def test_a_launch_that_reports_its_delay_table_must_have_run_the_replay(
+        self,
+    ) -> None:
+        covered = self.oracle.covered
+        config = self.config()
+        off = self.config()
+        off["kernels"]["_Z9my_kernelv_beef"]["instrumentation_points"]["16"]["on"] = (
+            False
+        )
+
+        def launch(**table: Any) -> dict[str, Any]:
+            return {**self.launch(), "delay_table": table}
+
+        applied = {"replay": True, "applied": True, "enabled": True}
+        self.assertTrue(covered(config, [launch(**applied, bits_on=1)], None))
+        self.assertFalse(covered(config, [launch(**applied, bits_on=0)], None))
+        # A config with every point off is covered by a table with none on.
+        self.assertTrue(covered(off, [launch(**applied, bits_on=0)], None))
+        # A replay the runtime could not apply ran without its config.
+        failed = {"replay": True, "applied": False, "enabled": False, "bits_on": 0}
+        self.assertFalse(covered(config, [launch(**failed)], None))
+        # Without a replay, the kernel's delays were set when it was built.
+        built = {"replay": False, "applied": False, "enabled": True, "bits_on": 1}
+        self.assertTrue(covered(config, [launch(**built)], None))
+
+    def test_a_replay_the_run_asked_for_counts_only_if_it_was_applied(self) -> None:
+        covered = self.oracle.covered
+        config, off = self.config(), self.config()
+        off["kernels"]["_Z9my_kernelv_beef"]["instrumentation_points"]["16"]["on"] = (
+            False
+        )
+        # A wrapper dropped CUTRACER_DELAY_LOAD_PATH: the runtime got no replay
+        # and the kernel ran its build's table, with every point off.
+        table = {"replay": False, "applied": False, "enabled": True, "bits_on": 0}
+        lost = {**self.launch(), "delay_table": table}
+        self.assertFalse(covered(config, [lost], None, replay=True))
+        self.assertFalse(covered(off, [lost], None, replay=True))
+        # Without a replay, a point that is on still needs a bit on; a control
+        # run (every point off) does not.
+        self.assertFalse(covered(config, [lost], None))
+        self.assertTrue(covered(off, [lost], None))
+        # Entries and launches without a checksum match nothing.
+        del config["kernels"]["_Z9my_kernelv_beef"]["kernel_checksum"]
+        bare = {k: v for k, v in self.launch().items() if k != "kernel_checksum"}
+        self.assertFalse(covered(config, [bare], None))
+
+    def test_a_kernel_with_every_point_off_covers_only_a_control_run(self) -> None:
+        # A reduce candidate keeps disabled points: the launch of a kernel whose
+        # points are all off ran none of the candidate's delays.
+        covered = self.oracle.covered
+        config = self.config()
+        quiet = self.config()["kernels"]["_Z9my_kernelv_beef"]
+        quiet["instrumentation_points"]["16"]["on"] = False
+        quiet.update(kernel_name="_Z5quietv", kernel_checksum="cafe")
+        config["kernels"]["_Z5quietv_cafe"] = quiet
+        table = {"replay": True, "applied": True, "enabled": True, "bits_on": 0}
+        alone = {
+            "type": "kernel_launch",
+            "kernel_name": "quiet()",
+            "mangled_name": "_Z5quietv",
+            "kernel_checksum": "cafe",
+            "delay_table": table,
+        }
+        self.assertFalse(covered(config, [alone], None))
+        self.assertTrue(covered(config, [alone, self.launch()], None))
+        # With every point off (a control run), any kernel it lists covers it.
+        config["kernels"]["_Z9my_kernelv_beef"]["instrumentation_points"]["16"][
+            "on"
+        ] = False
+        self.assertTrue(covered(config, [alone], None))
+
 
 class ClassifyCmdTest(_OracleTestCase):
     def test_outcomes(self) -> None:
