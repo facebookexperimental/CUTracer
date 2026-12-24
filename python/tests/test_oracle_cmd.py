@@ -533,6 +533,31 @@ class PlatformMarkOracleTest(_OracleTestCase):
         self.assertEqual(self.fx.run(script), PASSED)
 
 
+class CoverageTest(_OracleTestCase):
+    """Launch events match config entries by checksum."""
+
+    def config(self) -> dict[str, Any]:
+        config = _config()
+        entry = config["kernels"].pop("my_kernel_beef")
+        entry["kernel_name"] = "_Z9my_kernelv"
+        config["kernels"]["_Z9my_kernelv_beef"] = entry
+        return config
+
+    def launch(self) -> dict[str, Any]:
+        return {
+            "type": "kernel_launch",
+            "kernel_name": "my_kernel()",
+            "mangled_name": "_Z9my_kernelv",
+            "kernel_checksum": "beef",
+        }
+
+    def test_a_mangled_config_name_matches_a_demangled_launch(self) -> None:
+        covered = self.oracle.covered
+        self.assertTrue(covered(self.config(), [self.launch()], "my_kernel"))
+        self.assertTrue(covered(self.config(), [self.launch()], None))
+        self.assertFalse(covered(self.config(), [self.launch()], "other_kernel"))
+
+
 class ClassifyCmdTest(_OracleTestCase):
     def test_outcomes(self) -> None:
         classify = self.oracle.classify_cmd

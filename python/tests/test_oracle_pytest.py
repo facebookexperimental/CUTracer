@@ -470,10 +470,10 @@ class ClassifyTest(_OracleTestCase):
 
     def test_coverage_needs_a_launched_kernel_with_points(self) -> None:
         covered = self.oracle.covered
-        launched = {("my_kernel", "beef")}
+        launched = [{"kernel_name": "my_kernel", "kernel_checksum": "beef"}]
         self.assertTrue(covered(_config(), launched, "my_kernel"))
         self.assertTrue(covered(_config(), launched, None))
-        self.assertFalse(covered(_config(), set(), "my_kernel"))
+        self.assertFalse(covered(_config(), [], "my_kernel"))
         self.assertFalse(covered(_config(points=False), launched, "my_kernel"))
         self.assertFalse(covered(_config(), launched, "other_kernel,xyz"))
 

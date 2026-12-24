@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import shutil
 import sys
@@ -24,6 +25,7 @@ from cutracer.platforms import (
     device_option,
     get_platform,
     platform_options,
+    platforms,
 )
 from cutracer.runner import resolve_cutracer_so
 from cutracer.stress.confirm import (
@@ -188,12 +190,52 @@ def _mode_config(
         raise click.UsageError(f"{name}: {exc}") from exc
 
 
+# The ctx.meta key of the device whose modes the help shows, and the mode an
+# example of the help names.
+_HELP_DEVICE = "cutracer.stress.help_device"
+_EXAMPLE_MODE = re.compile(r"--strategy (\w+)")
+
+
 class _StressCommand(click.Command):
-    """`cutracer stress`, whose help ends with the defaults of every mode."""
+    """`cutracer stress`, whose help shows the modes of the device its arguments
+    name and ends with their defaults."""
+
+    def parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:
+        # --help prints before --device is processed, so take it from the
+        # arguments (the default if this build has no such platform).
+        opts, _, _ = self.make_parser(ctx).parse_args(args=list(args))
+        device = str(opts.get("device") or "").lower()
+        ctx.meta[_HELP_DEVICE] = device if device in platforms() else DEFAULT_DEVICE
+        return super().parse_args(ctx, args)
+
+    def format_help_text(
+        self, ctx: click.Context, formatter: click.HelpFormatter
+    ) -> None:
+        # Leave out the examples of modes the device does not have.
+        modes = get_modes(ctx.meta.get(_HELP_DEVICE, DEFAULT_DEVICE))
+        text = self.help
+        self.help = "\n".join(
+            line
+            for line in (text or "").splitlines()
+            if (named := _EXAMPLE_MODE.search(line)) is None or named[1] in modes
+        )
+        try:
+            super().format_help_text(ctx, formatter)
+        finally:
+            self.help = text
+
+    def format_options(
+        self, ctx: click.Context, formatter: click.HelpFormatter
+    ) -> None:
+        for param in self.get_params(ctx):
+            if isinstance(param, click.Option) and param.name == "strategy":
+                param.help = _strategy_help(ctx.meta.get(_HELP_DEVICE, DEFAULT_DEVICE))
+        super().format_options(ctx, formatter)
 
     def format_epilog(self, ctx: click.Context, formatter: click.HelpFormatter) -> None:
         super().format_epilog(ctx, formatter)
-        rows = [(mode.name, _mode_defaults(mode)) for mode in get_modes().values()]
+        modes = get_modes(ctx.meta.get(_HELP_DEVICE, DEFAULT_DEVICE))
+        rows = [(mode.name, _mode_defaults(mode)) for mode in modes.values()]
         with formatter.section("Mode defaults"):
             formatter.write_dl(rows)
 
@@ -218,10 +260,10 @@ def _mode_defaults(mode: StressMode) -> str:
     )
 
 
-def _strategy_help() -> str:
-    """The `--strategy` help, which lists every mode."""
+def _strategy_help(device: str = DEFAULT_DEVICE) -> str:
+    """The `--strategy` help, which lists every mode of `device`."""
     modes = ", ".join(
-        f"'{mode.name}' ({mode.summary})" for mode in get_modes().values()
+        f"'{mode.name}' ({mode.summary})" for mode in get_modes(device).values()
     )
     return (
         "Delay modes to search with, in order: 'all' (every mode but those that "

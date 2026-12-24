@@ -1133,6 +1133,8 @@ def _kernel_launch_events(output_dir: str) -> List[Dict[str, Any]]:
 
 
 def _block_warps(event: Mapping[str, Any]) -> Optional[int]:
+    """Warps per block of a launch, of the event's `wave_size` lanes (32 when
+    the event does not record it)."""
     block = event.get("block")
     if (
         not isinstance(block, list)
@@ -1140,7 +1142,10 @@ def _block_warps(event: Mapping[str, Any]) -> Optional[int]:
         or any(type(dimension) is not int or dimension <= 0 for dimension in block)
     ):
         return None
-    return (block[0] * block[1] * block[2] + 31) // 32
+    wave_size = event.get("wave_size", 32)
+    if type(wave_size) is not int or wave_size <= 0:
+        wave_size = 32
+    return (block[0] * block[1] * block[2] + wave_size - 1) // wave_size
 
 
 def _cluster_size(event: Mapping[str, Any]) -> int:

@@ -353,9 +353,9 @@ def _matches(kernel_name: str, kernels: Optional[str]) -> bool:
     return any(part and part in kernel_name for part in kernels.split(","))
 
 
-def kernel_launches(paths: Sequence[Path]) -> set[tuple[str, str]]:
-    """(name, checksum) of every `kernel_launch` event in the given files."""
-    launches: set[tuple[str, str]] = set()
+def kernel_launches(paths: Sequence[Path]) -> List[Dict[str, Any]]:
+    """Every `kernel_launch` event in the given files."""
+    events: List[Dict[str, Any]] = []
     for path in paths:
         for line in path.read_text().splitlines():
             if not line.strip():
@@ -365,28 +365,36 @@ def kernel_launches(paths: Sequence[Path]) -> set[tuple[str, str]]:
             except json.JSONDecodeError:
                 continue
             if isinstance(event, dict) and event.get("type") == "kernel_launch":
-                launches.add(
-                    (str(event.get("kernel_name")), str(event.get("kernel_checksum")))
-                )
-    return launches
+                events.append(event)
+    return events
 
 
 def covered(
-    config: Dict[str, Any], launches: set[tuple[str, str]], kernels: Optional[str]
+    config: Dict[str, Any], launches: List[Dict[str, Any]], kernels: Optional[str]
 ) -> bool:
     """Whether a launched kernel of interest has delay points in the config.
 
     Both are needed: the config lists every instrumented kernel (launched or
-    not), and launch events also list kernels the filter left out.
+    not), and launch events also list kernels the filter left out. Launches
+    match config entries by checksum (a config may record the mangled name
+    where launch events record the demangled one); `kernels` matches either
+    name.
     """
-    return any(
-        isinstance(entry, dict)
-        and _matches(str(entry.get("kernel_name", "")), kernels)
-        and (str(entry.get("kernel_name")), str(entry.get("kernel_checksum")))
-        in launches
-        and bool(entry.get("instrumentation_points"))
-        for entry in config.get("kernels", {}).values()
-    )
+    for entry in config.get("kernels", {}).values():
+        if not isinstance(entry, dict) or not entry.get("instrumentation_points"):
+            continue
+        checksum = str(entry.get("kernel_checksum"))
+        for event in launches:
+            names = (
+                str(entry.get("kernel_name", "")),
+                str(event.get("kernel_name", "")),
+                str(event.get("mangled_name", "")),
+            )
+            if str(event.get("kernel_checksum")) == checksum and any(
+                _matches(name, kernels) for name in names
+            ):
+                return True
+    return False
 
 
 def _event_files(directory: Path) -> set[Path]:
