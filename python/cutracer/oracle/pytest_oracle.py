@@ -380,6 +380,46 @@ def _turns_a_point_on(entry: Dict[str, Any]) -> bool:
     )
 
 
+def _has_target_workgroup(event: Dict[str, Any], entry: Dict[str, Any]) -> bool:
+    """Whether a launch's grid has the blocks (workgroups) whose x id the
+    entry's table names (`workgroup_id`; -1 or none: every block)."""
+    table = entry.get("table")
+    target = table.get("workgroup_id") if isinstance(table, dict) else None
+    if type(target) is not int or target < 0:
+        return True
+    grid = event.get("grid")
+    blocks = grid[0] if isinstance(grid, list) and grid else 0
+    return type(blocks) is int and target < blocks
+
+
+def _has_target_wave(event: Dict[str, Any], entry: Dict[str, Any]) -> bool:
+    """Whether a launch's blocks have a wave that the entry's table selects
+    (`wave_mask`; 0 or none: every wave). A block has as many waves as its
+    threads (its x size alone with `wave_index` "x") fill with `wave_size`
+    lanes, rounded up, and a mask selects only waves 0-31. Without the block,
+    the wave size or the wave index, no wave counts."""
+    table = entry.get("table")
+    mask = table.get("wave_mask") if isinstance(table, dict) else None
+    if mask is None or mask == 0:
+        return True
+    block, size = event.get("block"), event.get("wave_size")
+    index = table.get("wave_index")
+    if not (
+        type(mask) is int
+        and mask > 0
+        and isinstance(block, list)
+        and len(block) == 3
+        and all(type(n) is int and n > 0 for n in block)
+        and type(size) is int
+        and size > 0
+        and index in ("x", "xyz")
+    ):
+        return False
+    threads = block[0] if index == "x" else block[0] * block[1] * block[2]
+    waves = min((threads + size - 1) // size, 32)
+    return mask & ((1 << waves) - 1) != 0
+
+
 def _launch_ran_its_config(
     event: Dict[str, Any], entry: Dict[str, Any], replay: bool
 ) -> bool:
@@ -387,13 +427,21 @@ def _launch_ran_its_config(
     that reports its delay table (a runtime that applies replay configs to a
     prebuilt build writes one) must show the table applied if the run asked for
     a replay (`replay`; the event's own `replay` only says whether the runtime
-    got one), and a point on if the entry has one."""
+    got one), and a point on if the entry has one, in a grid that has the
+    entry's target workgroup if it names one and in blocks that have a wave
+    its wave mask selects."""
     table = event.get("delay_table")
     if not isinstance(table, dict):
         return True
     if replay and not table.get("applied"):
         return False
-    return not _turns_a_point_on(entry) or int(table.get("bits_on", 0)) > 0
+    if not _turns_a_point_on(entry):
+        return True
+    return (
+        int(table.get("bits_on", 0)) > 0
+        and _has_target_workgroup(event, entry)
+        and _has_target_wave(event, entry)
+    )
 
 
 def covered(

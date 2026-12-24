@@ -13,7 +13,7 @@ import json
 import os
 import subprocess
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from typing import Callable, Mapping, Optional, Sequence
 
@@ -164,11 +164,14 @@ class ReduceResult:
     iterations: int
     strategy: str = "linear"
     minimal_config_path: Optional[str] = None
+    # Points the minimal config also keeps because a replay without them could
+    # not be evaluated: nothing showed whether they are needed.
+    unevaluated_points: list[DelayPoint] = field(default_factory=list)
 
     @property
     def success(self) -> bool:
-        """Whether reduction found essential points."""
-        return len(self.essential_points) > 0
+        """Whether reduction kept any point."""
+        return len(self.essential_points) + len(self.unevaluated_points) > 0
 
     def summary(self) -> str:
         """Generate a summary string."""
@@ -742,6 +745,7 @@ def reduce_delay_points(
     2. For each point, disable it and test
     3. If race still occurs, the point is not essential
     4. If race disappears, the point is essential
+    5. If the test cannot be evaluated, the point is kept, as unevaluated
 
     Args:
         config: Reduction configuration.
@@ -758,6 +762,7 @@ def reduce_delay_points(
 
     points_to_test = list(mutator.enabled_points)
     essential_points: list[DelayPoint] = []
+    unevaluated_points: list[DelayPoint] = []
     iteration = 0
 
     for point in points_to_test:
@@ -769,6 +774,12 @@ def reduce_delay_points(
             is_essential, test_config_path = _test_point_essentiality(
                 point, mutator, config, confidence_runs
             )
+        except ReplayExecutionError as error:
+            # A candidate that could not be evaluated neither removes the point
+            # nor shows that it is needed: keep it and go on.
+            logger.warning(f"Kept {point.sass}: {error}")
+            unevaluated_points.append(point)
+            continue
         except Exception:
             _cleanup_temp_file(initial_config_path)
             raise
@@ -804,6 +815,7 @@ def reduce_delay_points(
         iterations=iteration,
         strategy="linear",
         minimal_config_path=minimal_config_path,
+        unevaluated_points=unevaluated_points,
     )
 
 
@@ -872,17 +884,21 @@ def _test_subset(
     points: list[DelayPoint],
     config: ReduceConfig,
     confidence_runs: int,
-) -> bool:
+) -> Optional[bool]:
     """
     Test if a subset of points triggers the race.
 
     Returns:
-        True if the race occurs with only these points enabled.
+        True if the race occurs with only these points enabled, None if the
+        test could not be evaluated.
     """
     mutator = _make_config_with_points(base_mutator, points)
     config_path = mutator.save()
     try:
         return _run_test_with_confidence(config, config_path, confidence_runs)
+    except ReplayExecutionError as error:
+        logger.warning(f"Skipped a candidate of {len(points)} point(s): {error}")
+        return None
     finally:
         _cleanup_temp_file(config_path)
 
@@ -905,6 +921,10 @@ def reduce_bisect(
     3. Test complement of each chunk - if it triggers, the chunk is not needed
     4. If neither works, increase granularity (more chunks) and retry
     5. Stop when granularity equals number of points (fully reduced)
+
+    A test that cannot be evaluated removes nothing: a chunk whose complement
+    cannot be evaluated stays, and the points kept that way at the end are
+    reported as unevaluated, not essential.
 
     For probabilistic races (e.g., random delay mode), use confidence_runs > 1
     to run each test multiple times with majority voting.
@@ -929,6 +949,7 @@ def reduce_bisect(
     points = list(base_mutator.enabled_points)
     total_points = len(points)
     iteration = 0
+    unevaluated: list[DelayPoint] = []
 
     def _ddmin(current_points: list[DelayPoint], n: int) -> list[DelayPoint]:
         nonlocal iteration
@@ -973,7 +994,8 @@ def reduce_bisect(
                 return _ddmin(chunk, 2)
 
         # Phase 2: Test complement of each chunk
-        for i, _chunk in enumerate(chunks):
+        kept: list[DelayPoint] = []
+        for i, chunk in enumerate(chunks):
             iteration += 1
             complement = []
             for j, other_chunk in enumerate(chunks):
@@ -985,12 +1007,10 @@ def reduce_bisect(
                 f"({len(complement)} points without chunk)..."
             )
 
-            if _test_subset(
-                base_mutator,
-                complement,
-                config,
-                confidence_runs,
-            ):
+            triggers = _test_subset(base_mutator, complement, config, confidence_runs)
+            if triggers is None:
+                kept.extend(chunk)
+            elif triggers:
                 logger.debug(
                     f"-> Complement triggers race! "
                     f"Chunk {i + 1} not needed, recursing on {len(complement)}"
@@ -1008,6 +1028,7 @@ def reduce_bisect(
             return _ddmin(current_points, new_n)
 
         logger.debug(f"-> Fully reduced to {size} points (cannot split further)")
+        unevaluated.extend(kept)
         return current_points
 
     logger.debug(f"Starting bisection reduction on {total_points} enabled points")
@@ -1023,8 +1044,9 @@ def reduce_bisect(
 
     return ReduceResult(
         total_points=total_points,
-        essential_points=minimal_points,
+        essential_points=[p for p in minimal_points if p not in unevaluated],
         iterations=iteration,
         strategy="bisect",
         minimal_config_path=minimal_config_path,
+        unevaluated_points=unevaluated,
     )

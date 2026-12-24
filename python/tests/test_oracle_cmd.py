@@ -628,6 +628,77 @@ class CoverageTest(_OracleTestCase):
         ] = False
         self.assertTrue(covered(config, [alone], None))
 
+    def test_a_workgroup_target_counts_only_in_a_launch_whose_grid_has_it(
+        self,
+    ) -> None:
+        # Target: the blocks with x id 7. Alpha has a point on but one block;
+        # beta has eight blocks, and a reduce candidate may turn its points off.
+        covered = self.oracle.covered
+
+        def probe(beta_on: bool, beta_bits: int, workgroup: int = 7) -> bool:
+            kernels: dict[str, Any] = {}
+            launches: list[dict[str, Any]] = []
+            for name, blocks, on, bits in (
+                ("alpha", 1, True, 1),
+                ("beta", 8, beta_on, beta_bits),
+            ):
+                identity = {"kernel_name": name, "kernel_checksum": name * 2}
+                kernels[name] = {
+                    **identity,
+                    "table": {"workgroup_id": workgroup},
+                    "instrumentation_points": {"0": {"pc": 0, "on": on}},
+                }
+                table = {"replay": True, "applied": True, "bits_on": bits}
+                launch = {"type": "kernel_launch", "grid": [blocks, 1, 1]}
+                launches.append({**identity, **launch, "delay_table": table})
+            return covered({"kernels": kernels}, launches, None, replay=True)
+
+        # Beta off; beta on but its table ran no point (a stale build); beta on.
+        self.assertEqual(
+            [probe(False, 0), probe(True, 0), probe(True, 1)], [False, False, True]
+        )
+        # Without a target (-1), alpha's launch covers the config, as before.
+        self.assertTrue(probe(False, 0, workgroup=-1))
+
+    def test_a_wave_target_counts_only_in_a_launch_whose_blocks_have_it(
+        self,
+    ) -> None:
+        # Mask 0x4 targets wave 2 of 64 lanes, which a block of 128 threads lacks.
+        covered = self.oracle.covered
+        identity = {"kernel_name": "k", "kernel_checksum": "kk"}
+
+        def launch(threads: int, bits: int = 1, y: int = 1) -> dict[str, Any]:
+            table = {"replay": True, "applied": True, "bits_on": bits}
+            block = {"block": [threads, y, 1], "wave_size": 64}
+            return {**identity, "type": "kernel_launch", **block, "delay_table": table}
+
+        def probe(
+            mask: int, *launches: dict[str, Any], index: str = "xyz", on: bool = True
+        ) -> bool:
+            entry = {
+                **identity,
+                "table": {"wave_mask": mask, "wave_index": index},
+                "instrumentation_points": {"0": {"pc": 0, "on": on}},
+            }
+            return covered({"kernels": {"k": entry}}, list(launches), None, replay=True)
+
+        wide, narrow, square = launch(256), launch(128), launch(64, y=4)
+        # In range, out of range, every wave (0), partly in range (waves 1 and 2).
+        self.assertEqual(
+            [probe(4, wide), probe(4, narrow), probe(0, narrow), probe(6, narrow)],
+            [True, False, True, True],
+        )
+        # The threads of every dimension count, or x alone; waves past 31 never.
+        self.assertEqual([probe(4, square), probe(4, square, index="x")], [True, False])
+        self.assertFalse(probe(1 << 32, launch(64 * 40)))
+        # No evidence across launches: the wide one ran no point.
+        self.assertFalse(probe(4, launch(256, bits=0), narrow))
+        # Without the launch's wave size, no wave counts.
+        self.assertFalse(probe(4, {k: v for k, v in wide.items() if k != "wave_size"}))
+        # Unchanged: a control run (every point off), a launch without a table.
+        bare = {k: v for k, v in narrow.items() if k != "delay_table"}
+        self.assertEqual([probe(4, narrow, on=False), probe(4, bare)], [True, True])
+
 
 class ClassifyCmdTest(_OracleTestCase):
     def test_outcomes(self) -> None:

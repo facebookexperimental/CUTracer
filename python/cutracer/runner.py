@@ -32,6 +32,7 @@ import click
 from cutracer.file_utils import file_sha256
 from cutracer.platforms import (
     DEFAULT_DEVICE,
+    DEVICE_FLAG,
     FATAL_PATTERN_ENV,
     get_platform,
     Platform,
@@ -66,6 +67,9 @@ class InstrumentationConfig:
     delay_cluster_cta_id: Optional[int] = None
     delay_warpgroup_id: Optional[int] = None
     delay_warp_mask: Optional[str] = None
+    # The x id of the blocks (workgroups) that get delays (None: every block),
+    # on a platform that can target one.
+    delay_workgroup_id: Optional[int] = None
     delay_patterns: Optional[str] = None
     delay_dump_path: Optional[str] = None
     delay_load_path: Optional[str] = None
@@ -631,6 +635,8 @@ def _build_cuda_env(
     config: InstrumentationConfig, *, reject_inherited_injection: bool
 ) -> tuple[str, dict]:
     """--device cuda: NVBit injects cutracer.so into the target."""
+    if config.delay_workgroup_id is not None:
+        raise ValueError(f"{DEVICE_FLAG} cuda cannot target the blocks of one x id")
     so_path = resolve_cutracer_so(
         config.cutracer_so,
         reject_inherited_injection=reject_inherited_injection,

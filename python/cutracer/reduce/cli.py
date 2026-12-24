@@ -359,10 +359,20 @@ def reduce_command(
             click.echo(f"     PC: {point.pc_offset}")
             click.echo(f"     Kernel: {point.kernel_name}")
             click.echo("")
-    else:
+    elif not result.unevaluated_points:
         click.echo("\nNo essential points found.")
         click.echo("    This may indicate the race is not deterministically triggered")
         click.echo("    by the delay injection points in this config.")
+    if result.unevaluated_points:
+        click.echo(
+            f"\nKept {len(result.unevaluated_points)} point(s) because a replay "
+            "without them could not be evaluated (not shown to be essential):\n"
+        )
+        for i, point in enumerate(result.unevaluated_points, 1):
+            click.echo(f"  {i}. {point.sass}")
+            click.echo(f"     PC: {point.pc_offset}")
+            click.echo(f"     Kernel: {point.kernel_name}")
+            click.echo("")
 
     # Generate and save report
     report = generate_report(
@@ -380,7 +390,8 @@ def reduce_command(
     click.echo("\nStats:")
     click.echo(f"   Strategy: {result.strategy}")
     click.echo(f"   Total points: {result.total_points}")
-    click.echo(f"   Minimal set: {len(result.essential_points)}")
+    kept = len(result.essential_points) + len(result.unevaluated_points)
+    click.echo(f"   Minimal set: {kept}")
     click.echo(f"   Iterations: {result.iterations}")
 
     click.echo("")

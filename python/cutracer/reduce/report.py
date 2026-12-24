@@ -53,6 +53,18 @@ def generate_report(
             }
             for p in result.essential_points
         ],
+        # Also in the minimal config: kept because a replay without them could
+        # not be evaluated, so not shown to be essential.
+        "unevaluated_delay_points": [
+            {
+                "kernel_key": p.kernel_key,
+                "kernel_name": p.kernel_name,
+                "pc_offset": p.pc_offset,
+                "sass": p.sass,
+                "delay_ns": p.delay_ns,
+            }
+            for p in result.unevaluated_points
+        ],
         "minimal_config_path": result.minimal_config_path,
     }
 

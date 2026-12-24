@@ -137,7 +137,7 @@ def _parse_modes(strategy: str, device: str) -> list[str]:
 
 
 def _parse_mode_options(
-    values: tuple[str, ...], modes: list[str]
+    values: tuple[str, ...], modes: list[str], parsers: dict[str, Callable[[str], Any]]
 ) -> dict[str, dict[str, Any]]:
     overrides: dict[str, dict[str, Any]] = {}
     for value in values:
@@ -150,13 +150,13 @@ def _parse_mode_options(
                 f"--mode-option {value!r}: {mode!r} is not a mode of this search "
                 f"({', '.join(modes)})"
             )
-        if key not in _MODE_OPTIONS:
+        if key not in parsers:
             raise click.UsageError(
                 f"--mode-option {value!r}: unknown key {key!r}; known: "
-                f"{', '.join(_MODE_OPTIONS)}"
+                f"{', '.join(parsers)}"
             )
         try:
-            overrides.setdefault(mode, {})[key] = _MODE_OPTIONS[key](text)
+            overrides.setdefault(mode, {})[key] = parsers[key](text)
         except ValueError as exc:
             raise click.UsageError(f"--mode-option {value!r}: {exc}") from exc
     return overrides
@@ -561,7 +561,10 @@ def stress_command(  # noqa: C901
         raise click.UsageError(str(exc)) from exc
     if plain_argv == []:
         raise click.UsageError("--plain-oracle names no command")
-    overrides = _parse_mode_options(mode_options, modes)
+    # The public keys, and those the search's platform adds.
+    overrides = _parse_mode_options(
+        mode_options, modes, {**_MODE_OPTIONS, **platform.mode_options}
+    )
     shared: dict[str, Any] = {
         "oracle_argv": list(oracle),
         "stop_on_first": stop_on_first,
@@ -665,10 +668,18 @@ def _confirm(
             f"{p['sass']} (pc {p['pc']}, {p['kernel_name']})"
             for p in confirmation.essential_points
         )
+        unevaluated = "; ".join(
+            f"{p['sass']} (pc {p['pc']}, {p['kernel_name']})"
+            for p in confirmation.unevaluated_points
+        )
+        # With unevaluated points the reason ends with their count: name the list.
+        listed = f"; essential: {points or 'none'}" if unevaluated else f": {points}"
         click.echo(
-            f"Confirmed: {confirmation.reason}: {points} -> "
+            f"Confirmed: {confirmation.reason}{listed} -> "
             f"{confirmation.minimal_config_path}"
         )
+        if unevaluated:
+            click.echo(f"Unevaluated (kept, not shown to be essential): {unevaluated}")
         _echo_check("Target check", confirmation.target_check, config.oracle_argv)
         _echo_check(
             "Zero-delay check", confirmation.zero_delay_check, config.oracle_argv

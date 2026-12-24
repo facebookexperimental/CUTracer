@@ -114,8 +114,11 @@ class Confirmation:
     reason: str
     replays: int = 0
     minimal_config_path: Optional[str] = None
-    # Each point of the minimal config: kernel, PC and SASS.
+    # Each point of the minimal config (kernel, PC and SASS): essential when a
+    # replay without it did not reproduce, unevaluated when such a replay
+    # could not be evaluated.
     essential_points: List[Dict[str, str]] = field(default_factory=list)
+    unevaluated_points: List[Dict[str, str]] = field(default_factory=list)
     # Only for a confirmed finding (see the module docstring).
     target_check: Optional[ReplayCheck] = None
     zero_delay_check: Optional[ReplayCheck] = None
@@ -127,6 +130,7 @@ class Confirmation:
             "replays": self.replays,
             "minimal_config_path": self.minimal_config_path,
             "essential_points": list(self.essential_points),
+            "unevaluated_points": list(self.unevaluated_points),
             "target_check": None
             if self.target_check is None
             else self.target_check.to_dict(),
@@ -471,7 +475,7 @@ def confirm_finding(  # noqa: C901
         )
     points = [
         {"kernel_name": p.kernel_name, "pc": str(p.pc_offset), "sass": p.sass}
-        for p in reduced.essential_points
+        for p in [*reduced.essential_points, *reduced.unevaluated_points]
     ]
 
     def reduced_to(status: str, reason: str, **checks: Any) -> Confirmation:
@@ -480,7 +484,8 @@ def confirm_finding(  # noqa: C901
             reason,
             replays=replays,
             minimal_config_path=minimal,
-            essential_points=points,
+            essential_points=points[: len(reduced.essential_points)],
+            unevaluated_points=points[len(reduced.essential_points) :],
             **checks,
         )
 
@@ -519,9 +524,16 @@ def confirm_finding(  # noqa: C901
         if checks
         else None
     )
+    kept = len(reduced.unevaluated_points)
+    unevaluated = (
+        f"; {kept} of them kept because a replay without them could not be evaluated"
+        if kept
+        else ""
+    )
     return reduced_to(
         CONFIRMED,
-        f"reduced to {len(points)} delay point(s); the minimal config reproduced again",
+        f"reduced to {len(points)} delay point(s); the minimal config reproduced again"
+        + unevaluated,
         target_check=target_check,
         zero_delay_check=zero_delay_check,
     )

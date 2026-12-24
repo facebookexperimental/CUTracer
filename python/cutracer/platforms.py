@@ -84,6 +84,9 @@ class Platform:
     mode_gap: Callable[[Any], str | None] = _ignore
     # The stress modes by name, in the order a search runs them.
     stress_modes: Callable[[], dict[str, Any]] = _no_modes
+    # `--mode-option` keys the platform adds (key -> parser of the value), each
+    # a `StressConfig` field.
+    mode_options: Mapping[str, Callable[[str], Any]] = field(default_factory=dict)
     # (run, *, scratch_dir) -> the `InstrumentationConfig` one stress run uses
     # (for example with a delay config written for that run, in scratch_dir).
     prepare_run: Callable[..., Any] = _same_run

@@ -65,6 +65,10 @@ class StressMode:
     # When no explicit warpgroup_ids are given, sweep all warps at once and
     # then each live warpgroup observed in the control arm's geometries.
     auto_warpgroups: bool = False
+    # With `isolates_targets`, each target is every warp of the blocks
+    # (workgroups) with one x id instead of one warp, chosen from the control
+    # arm's grids.
+    isolates_workgroups: bool = False
 
     def __post_init__(self) -> None:
         if self.delay_mode not in ("random", "fixed"):

@@ -21,6 +21,7 @@ from cutracer.runner import (
     _persist_extracted_cuda_tools,
     _persist_extracted_so,
     _print_config_summary,
+    _resolve_and_build_env,
     _resolve_bundled_cuda_tools,
     InstrumentationConfig,
     parse_group_tags,
@@ -646,6 +647,16 @@ class PersistExtractedCudaToolsTest(unittest.TestCase):
 
         self.assertIn("Failed to prepare bundled CUDA tools", ctx.exception.message)
         self.assertIn("read-only cache", ctx.exception.message)
+
+
+class WorkgroupTargetTest(unittest.TestCase):
+    def test_the_default_platform_cannot_target_one_block(self) -> None:
+        with tempfile.NamedTemporaryFile(suffix=".so") as so:
+            config = InstrumentationConfig(
+                cutracer_so=so.name, delay_ns=1000, delay_workgroup_id=3
+            )
+            with self.assertRaises(ValueError):
+                _resolve_and_build_env(config, reject_inherited_injection=False)
 
 
 class RunInstrumentedTargetTest(unittest.TestCase):

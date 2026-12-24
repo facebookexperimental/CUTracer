@@ -277,18 +277,30 @@ class NamedBarrier:
 @dataclass(frozen=True)
 class DelayTarget:
     """What one attempt of a mode that isolates targets stalls, with a fixed
-    delay: one CTA-local ``warp`` before the mode's delay points, or every
-    warp before the points of one named ``barrier`` only.
+    delay: one CTA-local ``warp`` before the mode's delay points, every warp
+    before the points of one named ``barrier`` only, or every warp of the
+    blocks (workgroups) with one x id (``workgroup``).
 
     ``cluster_rank`` is None for every CTA: launches without clusters, where
-    the warp is delayed in every CTA, and named-barrier targets.
+    the warp is delayed in every CTA, and named-barrier and workgroup targets.
     """
 
     warp: Optional[int] = None
     cluster_rank: Optional[int] = None
     barrier: Optional[NamedBarrier] = None
+    workgroup: Optional[int] = None
 
     def __post_init__(self) -> None:
+        if self.workgroup is not None:
+            if (
+                self.warp is not None
+                or self.barrier is not None
+                or self.cluster_rank is not None
+            ):
+                raise ValueError(
+                    "a workgroup target names no warp, named barrier or cluster rank"
+                )
+            return
         if (self.warp is None) == (self.barrier is None):
             raise ValueError("a delay target names one warp or one named barrier")
         if self.barrier is not None and self.cluster_rank is not None:
@@ -302,6 +314,8 @@ class DelayTarget:
     def label(self) -> str:
         if self.barrier is not None:
             return self.barrier.label()
+        if self.workgroup is not None:
+            return f"workgroup {self.workgroup}"
         if self.cluster_rank is None:
             return f"warp {self.warp}"
         return f"cluster rank {self.cluster_rank}, warp {self.warp}"
@@ -314,6 +328,8 @@ class DelayTarget:
         }
         if self.barrier is not None:
             record["barrier"] = self.barrier.to_dict()
+        if self.workgroup is not None:
+            record["workgroup"] = self.workgroup
         return record
 
     @classmethod
@@ -330,6 +346,17 @@ class DelayTarget:
             return cls(
                 cluster_rank=rank, barrier=NamedBarrier.from_dict(entry["barrier"])
             )
+        workgroup = entry.get("workgroup")
+        if workgroup is not None:
+            if (
+                type(workgroup) is not int
+                or workgroup < 0
+                or entry.get("warp") is not None
+                or entry.get("warp_mask") is not None
+                or rank is not None
+            ):
+                raise ValueError("a delay target names an invalid workgroup")
+            return cls(workgroup=workgroup)
         warp = entry.get("warp")
         if type(warp) is not int or not 0 <= warp < _MAX_WARPS:
             raise ValueError("a delay target names a warp outside the CTA")
@@ -410,6 +437,10 @@ class StressConfig:
     # observed, which needs `baseline_runs >= 1`.
     isolate_ranks: Optional[List[int]] = None
     isolate_warps: Optional[List[int]] = None
+    # Block (workgroup) isolate targets of a mode that isolates workgroups:
+    # block x ids. None = the first, last, middle and second block of each
+    # instrumented kernel's widest grid in the control arm.
+    isolate_workgroups: Optional[List[int]] = None
     # Modes that isolate targets: try at most this many targets, a window of
     # the full target list that `isolate_rotation` moves (window k starts at
     # target k * isolate_max_targets and wraps around), so that successive
@@ -476,7 +507,21 @@ class StressConfig:
                 f"isolate_by must be one of {', '.join(ISOLATE_KINDS)}, got "
                 f"{self.isolate_by!r}"
             )
-        if get_mode(self.strategy, self.platform).isolates_targets:
+        mode = get_mode(self.strategy, self.platform)
+        if mode.isolates_workgroups:
+            if self.isolate_ranks is not None or self.isolate_warps is not None:
+                raise ValueError(
+                    "isolate_ranks and isolate_warps do not apply to a workgroup "
+                    "isolate search; use isolate_workgroups"
+                )
+        elif self.isolate_workgroups is not None:
+            raise ValueError("isolate_workgroups needs a mode that isolates workgroups")
+        if self.isolate_workgroups is not None and (
+            not self.isolate_workgroups
+            or any(workgroup < 0 for workgroup in self.isolate_workgroups)
+        ):
+            raise ValueError("isolate_workgroups must name workgroup x ids >= 0")
+        if mode.isolates_targets:
             if self.warpgroup_ids or self.auto_warpgroups:
                 raise ValueError(
                     "warpgroup_ids and auto_warpgroups do not apply to an isolate search"
@@ -1103,6 +1148,8 @@ def _targeting_args(
         args += ["--delay-mode", fields["delay_mode"]]
         if target.cluster_rank is not None:
             args += ["--delay-cluster-cta-id", str(target.cluster_rank)]
+        # A workgroup target needs no option: the platforms that have one
+        # record the workgroup in their delay configs.
         if target.warp_mask is not None:
             args += ["--delay-warp-mask", target.warp_mask]
         patterns = fields["delay_patterns"]
@@ -1153,6 +1200,8 @@ class _LaunchGeometry:
     warps: int
     cluster_size: int
     checksum: str = ""
+    # Workgroups (CTAs) along x of the widest grid; 0 when no launch recorded it.
+    workgroups: int = 0
 
     def merge(self, other: Optional["_LaunchGeometry"]) -> "_LaunchGeometry":
         if other is None:
@@ -1161,6 +1210,7 @@ class _LaunchGeometry:
             max(self.warps, other.warps),
             max(self.cluster_size, other.cluster_size),
             self.checksum or other.checksum,
+            max(self.workgroups, other.workgroups),
         )
 
 
@@ -1317,6 +1367,14 @@ def _block_warps(event: Mapping[str, Any]) -> Optional[int]:
     return (block[0] * block[1] * block[2] + wave_size - 1) // wave_size
 
 
+def _grid_x(event: Mapping[str, Any]) -> int:
+    """Workgroups (CTAs) along x of a launch; 0 when the event does not record it."""
+    grid = event.get("grid")
+    if isinstance(grid, list) and grid and type(grid[0]) is int and grid[0] > 0:
+        return grid[0]
+    return 0
+
+
 def _cluster_size(event: Mapping[str, Any]) -> int:
     """The launch's cluster size; 1 without clusters or from a CUTracer that did not record it."""
     size = event.get("cluster_size", 1)
@@ -1351,7 +1409,9 @@ def _instrumented_geometries(
         checksum = event.get("kernel_checksum")
         if warps is None or not isinstance(checksum, str) or checksum not in checksums:
             continue
-        launch = _LaunchGeometry(warps, _cluster_size(event), checksum)
+        launch = _LaunchGeometry(
+            warps, _cluster_size(event), checksum, workgroups=_grid_x(event)
+        )
         by_checksum[checksum] = launch.merge(by_checksum.get(checksum))
     return list(by_checksum.values())
 
@@ -1895,6 +1955,8 @@ def _isolate_targets(  # noqa: C901
             "BAR.RED) in the instrumented launches, so there is nothing to "
             "isolate; check the kernel filter and the delay patterns"
         )
+    if get_mode(config.strategy, config.platform).isolates_workgroups:
+        return _workgroup_targets(config, geometries)
     if config.isolate_ranks is None or config.isolate_warps is None:
         if not geometries:
             if config.baseline_runs <= 0:
@@ -1956,6 +2018,46 @@ def _isolate_targets(  # noqa: C901
         raise ValueError(
             "the instrumented launches have no warp to isolate, so there is "
             "nothing to isolate"
+        )
+    return targets
+
+
+def _workgroup_targets(
+    config: StressConfig, geometries: Sequence[_LaunchGeometry]
+) -> List[DelayTarget]:
+    """Workgroup isolate targets in search order: the explicit
+    `isolate_workgroups`, else, per instrumented kernel in first-launch order,
+    the first, last, middle and second workgroup of its widest grid. The first
+    workgroup often leads a handoff and the last one often handles the
+    remainder; one attempt delays that workgroup x id in every kernel."""
+    if config.isolate_workgroups is not None:
+        return [
+            DelayTarget(None, workgroup=workgroup)
+            for workgroup in sorted(set(config.isolate_workgroups))
+        ]
+    if not geometries:
+        if config.baseline_runs <= 0:
+            raise ValueError(
+                "a workgroup isolate search that discovers its targets from the "
+                "control arm needs baseline_runs >= 1, or isolate_workgroups"
+            )
+        raise ValueError(
+            "the control arm recorded no instrumented launch with delay points, "
+            "so there is nothing to isolate; check the kernel filter and the delay "
+            "patterns, or pass isolate_workgroups"
+        )
+    targets: List[DelayTarget] = []
+    seen: set[int] = set()
+    for geometry in geometries:
+        count = geometry.workgroups
+        for workgroup in (0, count - 1, count // 2, 1):
+            if 0 <= workgroup < count and workgroup not in seen:
+                seen.add(workgroup)
+                targets.append(DelayTarget(None, workgroup=workgroup))
+    if not targets:
+        raise ValueError(
+            "the instrumented launches recorded no grid, so there is no workgroup "
+            "to isolate; pass isolate_workgroups"
         )
     return targets
 
@@ -2187,9 +2289,11 @@ def _validate_target_launch(  # noqa: C901
     warp: Optional[int],
     cluster_rank: Optional[int],
     label: str,
+    workgroup: Optional[int] = None,
 ) -> Optional[str]:
     """Verify that a matching launch has CTA-local `warp` (any warp when None)
-    and cluster rank.
+    and cluster rank, or, for a workgroup target, a workgroup with x id
+    `workgroup`.
 
     A target outside every launch makes the attempt inject nothing, so its
     "not reproduced" would be meaningless. Any eligible kernel may provide
@@ -2231,6 +2335,10 @@ def _validate_target_launch(  # noqa: C901
                         unapplied_launch = True
                         continue
                     matched_launch = True
+                    if workgroup is not None:
+                        if workgroup < _grid_x(event):
+                            return None
+                        continue
                     block_warps = _block_warps(event)
                     if block_warps is None or (
                         warp is not None and warp >= block_warps
@@ -2256,6 +2364,8 @@ def _validate_target_launch(  # noqa: C901
             f"{label} needs a multi-CTA cluster launch, but the matching "
             "kernel launched with one CTA per cluster"
         )
+    if matched_launch and workgroup is not None:
+        return f"{label} is outside the grid of every matching kernel launch"
     if matched_launch:
         return f"{label} has no live warp in the matching kernel launch"
     if unapplied_launch:
@@ -2277,7 +2387,11 @@ def _attempt_targeting(
             "delay_warpgroup_id": warpgroup,
             "delay_patterns": _delay_patterns(config),
         }
-    return {"delay_enable_prob": 1.0, **_target_fields(config, target)}
+    return {
+        "delay_enable_prob": 1.0,
+        **_target_fields(config, target),
+        "delay_workgroup_id": target.workgroup,
+    }
 
 
 def _known_binaries(sites: Sequence[BarrierSite]) -> KernelBinaries:
@@ -2420,6 +2534,8 @@ def _attempt_config_name(
             if len(barrier.sites) > 1:
                 key += f"-and-{len(barrier.sites) - 1}"
         return f"delay-{delay_ns}-barrier-{key}-attempt-{attempt}.json"
+    if target.workgroup is not None:
+        return f"delay-{delay_ns}-workgroup-{target.workgroup}-attempt-{attempt}.json"
     rank = "all" if target.cluster_rank is None else target.cluster_rank
     return f"delay-{delay_ns}-rank-{rank}-warp-{target.warp}-attempt-{attempt}.json"
 
@@ -2700,6 +2816,7 @@ def _run_attempt_in_output_dir(  # noqa: C901
             warp=target.warp,
             cluster_rank=target.cluster_rank,
             label=target.label(),
+            workgroup=target.workgroup,
         )
     elif warpgroup is not None:
         targeting_error = _validate_warpgroup_launch(
@@ -3542,7 +3659,8 @@ def run_stress(  # noqa: C901
     targets: List[DelayTarget] = []
     targets_total: Optional[int] = None if resume is None else resume.targets_total
     restored_targets = False
-    if get_mode(config.strategy, config.platform).isolates_targets:
+    mode = get_mode(config.strategy, config.platform)
+    if mode.isolates_targets:
         if resume is not None and resume.targets:
             # The checkpoint's recorded targets are the original schedule;
             # see `_restored_targets` for why they cannot be rebuilt from
@@ -3563,7 +3681,23 @@ def run_stress(  # noqa: C901
                     "resumed named-barrier targets name sites that this search's "
                     "delay patterns and barrier_arrives do not delay"
                 )
-            if (
+            if any(
+                (target.workgroup is not None) != mode.isolates_workgroups
+                for target in targets
+            ):
+                raise ValueError(
+                    "resumed isolate targets do not match the mode's target kind"
+                )
+            if mode.isolates_workgroups:
+                if config.isolate_workgroups is not None and any(
+                    target.workgroup not in config.isolate_workgroups
+                    for target in targets
+                ):
+                    raise ValueError(
+                        "resuming a workgroup isolate search needs explicit "
+                        "isolate_workgroups that cover the checkpoint targets"
+                    )
+            elif (
                 config.isolate_ranks is not None
                 and any(
                     target.cluster_rank is not None
@@ -3579,7 +3713,13 @@ def run_stress(  # noqa: C901
                     "and isolate_warps that cover the checkpoint targets"
                 )
         else:
-            if resume is not None and (
+            if resume is not None and mode.isolates_workgroups:
+                if config.isolate_workgroups is None:
+                    raise ValueError(
+                        "resuming a workgroup isolate search needs explicit "
+                        "isolate_workgroups"
+                    )
+            elif resume is not None and (
                 config.isolate_ranks is None or config.isolate_warps is None
             ):
                 # The control arm that chose the targets does not run again,

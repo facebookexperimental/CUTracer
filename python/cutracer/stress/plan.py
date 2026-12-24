@@ -346,6 +346,8 @@ def _record_pdl_check(
 
 
 def _explicit_targets(config: StressConfig) -> bool:
+    if get_mode(config.strategy, config.platform).isolates_workgroups:
+        return config.isolate_workgroups is not None
     return (
         _isolate_by(config) == ISOLATE_BY_WARP
         and config.isolate_ranks is not None
@@ -479,7 +481,12 @@ def _baseline_summary(
         "runs": len(baseline.runs),
         "log_path": log_path,
         "geometries": [
-            {"checksum": g.checksum, "warps": g.warps, "cluster_size": g.cluster_size}
+            {
+                "checksum": g.checksum,
+                "warps": g.warps,
+                "cluster_size": g.cluster_size,
+                "workgroups": g.workgroups,
+            }
             for g in baseline.geometries
         ],
         "barrier_sites": len(baseline.barriers),

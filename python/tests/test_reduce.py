@@ -22,6 +22,7 @@ from unittest.mock import Mock, patch
 from cutracer.reduce.config_mutator import DelayConfigMutator, DelayPoint
 from cutracer.reduce.reduce import (
     ConfigDoesNotTriggerError,
+    reduce_bisect,
     reduce_delay_points,
     ReduceConfig,
     ReduceResult,
@@ -849,6 +850,45 @@ class ReplayTest(unittest.TestCase):
         )
         result = reduce_delay_points(interesting)
         self.assertEqual(result.essential_points, [])
+
+    def test_a_candidate_that_cannot_be_evaluated_keeps_its_points(self):
+        # The race needs 0x108 and 0x200, and a replay with only 0x200 on
+        # cannot be evaluated: it is no vote, so 0x108 stays, not as essential.
+        def evaluate(path, _replay):
+            with open(path) as fh:
+                kernels = json.load(fh)["kernels"].values()
+            on = {
+                pc
+                for kernel in kernels
+                for pc, point in kernel["instrumentation_points"].items()
+                if point["on"]
+            }
+            if on == {"0x200"}:
+                return ReplayResult(ReplayOutcome.INFRA_ERROR, 2, error="exit 2")
+            if {"0x108", "0x200"} <= on:
+                return ReplayResult(ReplayOutcome.INTERESTING, 0)
+            return ReplayResult(ReplayOutcome.NOT_INTERESTING, 1)
+
+        for reduce in (reduce_delay_points, reduce_bisect):
+            with self.subTest(reduce=reduce.__name__):
+                minimal = str(self.temp_dir / f"{reduce.__name__}.json")
+                result = reduce(
+                    ReduceConfig(
+                        config_path=str(self.config_path),
+                        output_path=minimal,
+                        validate_schema=False,
+                        replay=ReplayConfig(oracle_argv=["./oracle"]),
+                        replay_evaluator=evaluate,
+                    )
+                )
+                self.assertEqual(
+                    [p.pc_offset for p in result.essential_points], ["0x200"]
+                )
+                self.assertEqual(
+                    [p.pc_offset for p in result.unevaluated_points], ["0x108"]
+                )
+                kept = DelayConfigMutator(minimal, validate=False).enabled_points
+                self.assertEqual([p.pc_offset for p in kept], ["0x108", "0x200"])
 
     def test_replay_evaluator_and_runner_are_mutually_exclusive(self):
         with self.assertRaisesRegex(ValueError, "mutually exclusive"):
